@@ -18,6 +18,7 @@
     "seed:i485-sample": "node scripts/python.mjs -m app.cli.seed_i485_sample",
     "check:uscis": "node scripts/python.mjs -m app.cli.check_uscis_updates",
     "test:api": "node scripts/python.mjs -m pytest apps/api/tests",
+    "test:web": "node scripts/test-web.mjs",
     "lint:api": "node scripts/python.mjs -m ruff check apps/api",
     "test:postman": "npx --yes newman@6 run test-postman-collection.json --working-dir .",
     "build:web": "npm run build --workspace web",
