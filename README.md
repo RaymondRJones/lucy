@@ -41,10 +41,20 @@ dates, fees, and USCIS instructions before mailing.
 ```bash
 cd /path/to/lucy
 python3.13 -m venv .venv313
-source .venv313/bin/activate
-python3.13 -m pip --python .venv313/bin/python install -e .[dev]
+.venv313/bin/python -m pip install -e "apps/api[dev]"
 npm run dev:api
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+cd C:\path\to\lucy
+py -3.13 -m venv .venv313
+.venv313\Scripts\python -m pip install -e "apps/api[dev]"
+npm run dev:api
+```
+
+The `npm run` commands find the virtual environment on either system.
 
 ### Web
 
@@ -98,6 +108,11 @@ it automatically; the numeric fallback works when name lookup does not.
 
 Only use LAN mode on a trusted network. Anyone who can reach the shared URL while it is running may
 be able to view or edit local case data in `storage/app.db` and uploaded/generated files.
+
+### Removing personal data
+
+Card and bank details are written only into the packet PDF. After printing, use **Delete payment files** on the packet
+page. To remove a whole case, including its uploads and generated PDFs, open the case menu and choose **Delete this case**.
 
 ## Import existing evidence
 

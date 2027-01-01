@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
@@ -29,6 +30,16 @@ CARD_TYPE_APPEARANCES = {
     "amex": ("CreditCardTypeChBx[2]", NameObject("/A")),
     "discover": ("CreditCardTypeChBx[3]", NameObject("/D")),
 }
+
+# First digits and lengths for the networks Form G-1450 lists. The form has room for 16 digits.
+CARD_NUMBER_RULES = {
+    "visa": (("4",), {13, 16}),
+    "mastercard": (("2", "5"), {16}),
+    "american express": (("34", "37"), {15}),
+    "discover": (("6",), {16}),
+}
+CARD_TYPE_NAMES = {"visa": "Visa", "mastercard": "Mastercard", "american express": "American Express", "discover": "Discover"}
+CARD_TYPE_ALIASES = {"master card": "mastercard", "amex": "american express"}
 
 G1450_REQUESTOR_ROLE_BY_CHECKLIST_CODE = {
     "form_i130": "petitioner",
@@ -122,13 +133,35 @@ def split_name(full_name: str) -> tuple[str, str, str]:
     return " ".join(parts[2:]), parts[0], parts[1]
 
 
-def _person_name(values: dict[str, Any], role: str) -> str:
-    parts = [
-        str(values.get(f"{role}_first_name") or "").strip(),
-        str(values.get(f"{role}_middle_name") or "").strip(),
-        str(values.get(f"{role}_last_name") or "").strip(),
-    ]
-    return " ".join(part for part in parts if part)
+def _person_name_parts(values: dict[str, Any], role: str) -> tuple[str, str, str]:
+    """Returns a person's family, given, and middle names as saved on the case."""
+    family, given, middle = (
+        str(values.get(f"{role}_{part}_name") or "").strip() for part in ("last", "first", "middle")
+    )
+    return family, given, middle
+
+
+def _display_name(parts: tuple[str, str, str]) -> str:
+    family, given, middle = parts
+    return " ".join(part for part in (given, middle, family) if part)
+
+
+def _case_name_parts(full_name: str, values: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Returns the saved name parts when a typed name is the petitioner's or beneficiary's."""
+    typed = " ".join(full_name.lower().split())
+    for role in ("petitioner", "beneficiary"):
+        family, given, middle = _person_name_parts(values, role)
+        if not family or not given:
+            continue
+        for parts in ((family, given, middle), (family, given, "")):
+            if typed == " ".join(_display_name(parts).lower().split()):
+                return parts
+    return None
+
+
+def payload_name_parts(payload: dict[str, Any], key: str, full_name: str) -> tuple[str, str, str]:
+    """Returns the saved name parts for a payment form, or a best guess from the full name."""
+    return payload.get(f"{key}_parts") or split_name(full_name)
 
 
 def _payload_with_case_requestor_name(
@@ -140,19 +173,66 @@ def _payload_with_case_requestor_name(
 ) -> dict[str, Any]:
     values = get_merged_case_intake(session, case_id)
     role = G1450_REQUESTOR_ROLE_BY_CHECKLIST_CODE.get(checklist_code, "beneficiary")
-    requestor_name = _person_name(values, role)
-    if not requestor_name:
-        return payload
     updated = dict(payload)
+    # Two-word family names, common in Spanish, cannot be recovered from a full name, so pass the saved parts along.
+    for key in ("cardholder_name", "account_holder_name"):
+        holder_parts = _case_name_parts(str(payload.get(key) or ""), values)
+        if holder_parts:
+            updated[f"{key}_parts"] = holder_parts
+    requestor_parts = _person_name_parts(values, role)
+    requestor_name = _display_name(requestor_parts)
+    if not requestor_name:
+        return updated
     updated["applicant_name"] = requestor_name
+    updated["applicant_name_parts"] = requestor_parts
     updated.pop("signature_name", None)
     return updated
 
 
+def _digits(value: str) -> str:
+    return "".join(character for character in value if character.isdigit())
+
+
+def _card_checksum_is_valid(digits: str) -> bool:
+    total = 0
+    for index, character in enumerate(reversed(digits)):
+        value = int(character) * (2 if index % 2 else 1)
+        total += value - 9 if value > 9 else value
+    return total % 10 == 0
+
+
+def _expiration(payload: dict[str, Any]) -> tuple[int, int]:
+    month = _required_string(payload, "expiration_month")
+    year = _required_string(payload, "expiration_year")
+    if not month.isdigit() or not 1 <= int(month) <= 12:
+        raise ValueError("The card expiration month must be 1 to 12.")
+    if not year.isdigit() or len(year) not in {2, 4}:
+        raise ValueError("The card expiration year must be 2 or 4 digits.")
+    return int(month), int(year) + 2000 if len(year) == 2 else int(year)
+
+
+def validate_g1450_payload(payload: dict[str, Any], today: date | None = None) -> None:
+    """Raises ValueError if card details are incomplete, expired, or cannot be a real card."""
+    card_type = _required_string(payload, "credit_card_type").lower()
+    card_type = CARD_TYPE_ALIASES.get(card_type, card_type)
+    if card_type not in CARD_NUMBER_RULES:
+        raise ValueError("The card type must be Visa, Mastercard, American Express, or Discover.")
+    prefixes, lengths = CARD_NUMBER_RULES[card_type]
+    digits = _digits(_required_string(payload, "credit_card_number"))
+    if not digits.startswith(prefixes) or len(digits) not in lengths or not _card_checksum_is_valid(digits):
+        raise ValueError(f"The card number is not a valid {CARD_TYPE_NAMES[card_type]} number. Check the number and the card type.")
+    month, year = _expiration(payload)
+    today = today or date.today()
+    if (year, month) < (today.year, today.month):
+        raise ValueError("The card has expired.")
+    code_length = 4 if card_type == "american express" else 3
+    security_code = _required_string(payload, "security_code")
+    if not security_code.isdigit() or len(security_code) != code_length:
+        raise ValueError(f"The security code must be {code_length} digits for {CARD_TYPE_NAMES[card_type]}.")
+
+
 def _card_chunks(card_number: str) -> list[str]:
-    digits = "".join(character for character in card_number if character.isdigit())
-    if len(digits) < 12:
-        raise ValueError("credit_card_number must contain at least 12 digits.")
+    digits = _digits(card_number)
     return [digits[index : index + 4] for index in range(0, 16, 4)]
 
 
@@ -253,24 +333,19 @@ def generate_g1450_pdf_from_payload(
     """Writes a G-1450 from payment details."""
     if not template_path.exists():
         raise ValueError(f"G-1450 template PDF not found at {template_path}.")
+    validate_g1450_payload(payload)
     cardholder_name = _required_string(payload, "cardholder_name")
     requestor_name = str(
         payload.get("applicant_name") or payload.get("signature_name") or cardholder_name
     ).strip()
-    family_name, given_name, middle_name = split_name(requestor_name)
-    cc_family_name, cc_given_name, cc_middle_name = split_name(cardholder_name)
+    family_name, given_name, middle_name = payload_name_parts(payload, "applicant_name", requestor_name)
+    cc_family_name, cc_given_name, cc_middle_name = payload_name_parts(payload, "cardholder_name", cardholder_name)
     billing = _billing_address(payload)
     chunks = _card_chunks(_required_string(payload, "credit_card_number"))
     amount = _format_amount(amount_override or payload.get("authorized_amount"))
-    expiration_month = _required_string(payload, "expiration_month").zfill(2)
-    expiration_year = _required_string(payload, "expiration_year")
-    expiration = f"{expiration_month}/{expiration_year}"
-    card_type = _required_string(payload, "credit_card_type").lower()
-    selected_card = CARD_TYPE_APPEARANCES.get(card_type)
-    if selected_card is None:
-        raise ValueError(
-            "credit_card_type must be one of: Visa, Mastercard, American Express, Discover."
-        )
+    expiration_month, expiration_year = _expiration(payload)
+    expiration = f"{expiration_month:02d}/{expiration_year}"
+    selected_card = CARD_TYPE_APPEARANCES[_required_string(payload, "credit_card_type").lower()]
 
     unit_field, unit_number = _unit_kind_and_number(billing["street_2"])
     text_values = {

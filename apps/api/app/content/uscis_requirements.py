@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 VERIFIED_ON = "2026-04-27"
-I131_REQUIREMENTS_VERIFIED_ON = "2026-04-29"
+I131_REQUIREMENTS_VERIFIED_ON = "2026-12-31"
 I485_I864_REQUIREMENTS_VERIFIED_ON = "2026-10-30"
 
 
@@ -373,14 +373,14 @@ USCIS_REQUIREMENTS = [
     {
         "code": "form_i131",
         "label": "Form I-131",
-        "accepted_edition": "01/20/25",
+        "accepted_edition": "04/22/26",
         "verified_on": I131_REQUIREMENTS_VERIFIED_ON,
         "official_url": "https://www.uscis.gov/i-131",
         "summary": "Application for travel documents, including advance parole when tied to a pending adjustment case.",
         "important_notes": [
             "USCIS says fees changed for certain cases after July 22, 2025 and instructs applicants to use the current fee schedule.",
             "USCIS says applicants filing multiple paper forms should pay each fee separately.",
-            "Form I-131 Instructions edition 01/20/25 were checked on 2026-04-29 for the pending-I-485 advance parole evidence notes used by this app.",
+            "Form I-131 Instructions edition 04/22/26 were checked on 2026-12-31 for the pending-I-485 advance parole evidence notes used by this app.",
         ],
         "fee_url": "https://www.uscis.gov/feecalculator?form=i-131",
         "initial_evidence": [
@@ -415,9 +415,10 @@ USCIS_REQUIREMENTS = [
             _evidence(
                 "travel_explanation_i131",
                 "Travel explanation and supporting evidence",
-                "required",
+                "conditional",
                 "travel_evidence",
-                "The Form I-131 instructions say advance parole applicants should explain the circumstances warranting travel and provide supporting evidence of the reason for the trip.",
+                "The Form I-131 instructions ask for an explanation or other evidence of the circumstances that warrant an Advance Parole Document, unless Form I-131 is filed together with Form I-485.",
+                "Required only when Form I-131 is filed separately from Form I-485.",
             ),
             _evidence(
                 "form_i485",

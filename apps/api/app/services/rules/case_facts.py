@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from app.services.case_facts import whole_number
 from app.services.rules.core import RuleEngine, RuleResult
 
 CountryNormalizer = Callable[[Any], str | None]
@@ -115,7 +116,7 @@ class EvidenceReadinessFactsRule:
                 "country_is_colombia": country_code == "CO",
                 "needs_translation": needs_translation,
                 "has_employment_income": employment_status not in {"", "unemployed", "none"},
-                "household_size": int(merged.get("household_size") or 0),
+                "household_size": whole_number(merged.get("household_size")) or 0,
                 "reviewed_current_fees": bool(merged.get("reviewed_current_fees")),
                 "reviewed_current_form_editions": bool(merged.get("reviewed_current_form_editions")),
                 "has_joint_lease": bool(merged.get("has_joint_lease")),

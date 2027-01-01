@@ -122,8 +122,8 @@ set and ends with an I-130 section holding Forms I-130 and I-130A, petitioner an
 the marriage certificate, prior-marriage records, and the single copy of bona fide marriage evidence. USCIS sets no
 order between Forms I-130 and I-485, so section placement follows `i-485-complete-package-req.md`. Photos and civil
 documents repeat because each filing needs its own copy. A blank status keeps the I-485-only packet and adds a warning.
-Mailing guidance carries `LOCKBOX_ADDRESS_CAVEAT` (checked 2026-11-01): USCIS's Oct. 7, 2026 alert does not say whether
-family-based filings moved, so filers are told to confirm the address until that is settled. `npm run check:uscis` compares
+Mailing guidance carries `LOCKBOX_ADDRESS_NOTE` (checked 2026-12-31): USCIS moved family-based filings on Dec. 1, 2026 and accepts prior locations only through a Jan. 4, 2027 postmark.
+`npm run check:uscis` compares
 the family-based chart's states and addresses with the stored table on every run, so a change under an unchanged date is caught.
 A freshly generated payment form replaces any uploaded payment PDF, which is reported as skipped so fees are not paid twice.
 Bank-account payment uses the same flow through Form G-1650, with one payment form per payable filing and one payment
@@ -153,8 +153,8 @@ The QA pass currently flags:
   U.S.-citizen-spouse niche or that raise potentially serious inadmissibility/legal-review concerns
 - I-485 ingestion flags are surfaced in packet QA so the main readiness score cannot ignore blocking
   I-485 risk answers or important outside-niche answers
-- I-765, I-131, and I-864 ingestion pages evaluate their own completion and form-generation blockers; shared
-  mapped fields are projected into intake, while deeper QA integration remains a follow-up
+- I-130, I-130A, I-765, I-131, and I-864 answers: once a form is started, its missing required answers block readiness and its
+  risk flags become QA issues
 - I-130 and I-130A use the same isolated supplemental-form pattern when the prescreen branch says the spouse
   petition has not been filed yet
 - Smart defaults use the backend intake projection plus direct field aliases for repeated facts across I-130,
@@ -204,14 +204,20 @@ It is intentionally separate from persisted packet QA:
   I-131, I-864, and G-1145.
 - I-765 Items 2-4 and I-131 Part 2 Item 2 take other names as "Family name, Given name Middle name", one per line. Lines
   without a comma go to the additional information section as written, since the family name cannot be identified.
+- The I-131 map follows the 04/22/26 edition (verified 2026-12-31, https://www.uscis.gov/i-131). Contact details moved to Part 9
+  and additional information to Part 12. Part 2 Item 2 now asks for the birth date used with each other name, which Lucy leaves
+  blank with a warning. The instructions ask for a travel explanation only when Form I-131 is filed separately from Form I-485,
+  so that checklist item is recommended rather than required.
 - I-130A employment history fills Employer 1 and 2 when structured and otherwise goes to Part 7. The more specific current
   employer answers win over the history's first row.
 - A critical prescreen flag, such as a denied Form I-130, is a blocking QA issue and is named in packet warnings, and the I-485 and
   I-130 validators report it as blocking, so a case cannot read as ready while prescreen is blocked. Saving a blocked prescreen reruns QA so the stored label updates at once.
 - Saving prescreen answers or an I-485 or supplemental form page rebuilds an existing checklist, keeping completion statuses, so an
   answer such as a prior marriage adds its evidence item without a manual rebuild. Cases with no checklist yet are left alone.
-- Missing required I-485 answers are a blocking QA issue, so a case with a started I-485 cannot read as ready to print. The
-  stored readiness label updates the next time QA runs.
+  Once a case has been reviewed, the same saves, form imports, and upload changes also rerun QA (`refresh_case_review`).
+- Missing required I-485 answers are a blocking QA issue, so a case with a started I-485 cannot read as ready to print.
+- `choose_form_sources` in `form_readiness.py` decides for both QA and the packet whether each form is generated or taken from an
+  upload. A form counts as done when every required answer is saved or a readable uploaded copy will be used in its place, so a case can be ready without uploading the forms Lucy generates.
 - Other names entered on the I-485 are shared through intake and proposed to the I-765 and I-131 as one name per line.
 - `value_is_answered` in `apps/api/app/services/case_facts.py` is the one definition of an answered value. False and 0 are
   answers. Blank strings and lists or dicts holding only blanks are not, so a cleared form control does not block a proposal.
@@ -254,7 +260,7 @@ It is intentionally separate from persisted packet QA:
   core beneficiary identity/travel facts, current address, tracked I-94/passport evidence, and I-485 basis presence
 - `form_i131` is supported as an optional partial validator for the pending-I-485 advance parole path, checking
   core beneficiary identity/admission facts, proposed travel facts, tracked passport-photo, official photo-ID,
-  I-94/status, and travel-explanation evidence, I-485 basis presence, and first-pass PDF field-map coverage
+  and I-94/status evidence, I-485 basis presence, and first-pass PDF field-map coverage
 - unsupported requested forms return structured roadmap issues instead of silently passing
 
 ## Upload linking

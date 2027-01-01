@@ -50,4 +50,6 @@ jobs:
       - run: npm audit --omit=dev --audit-level=moderate
       - run: npm audit --audit-level=high
       - run: pip install pip-audit
-      - run: pip-audit -r apps/api/requirements-dev.lock --no-deps --disable-pip
+      # GHSA-rr9w-vmjp-9cg9 is in Pillow's ImageMath, which Lucy does not use, and had no fixed release on 2026-12-31.
+      # Remove the exception once Pillow publishes one.
+      - run: pip-audit -r apps/api/requirements-dev.lock --no-deps --disable-pip --ignore-vuln GHSA-rr9w-vmjp-9cg9

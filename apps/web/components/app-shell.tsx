@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { CaseSelector } from "@/components/case-selector";
 import { Badge, cx } from "@/components/ui";
-import { getCase, getChecklist, getPrescreenState, listUploads } from "@/lib/api";
+import { deleteCase, getCase, getChecklist, getPrescreenState, listUploads } from "@/lib/api";
 import { evidenceAttachment } from "@/lib/evidence";
 import { loadFormStatuses } from "@/lib/form-status";
 import { clearSavedCaseId, rememberCaseId } from "@/lib/case-storage";
@@ -197,6 +197,37 @@ function CaseSwitcher({
   readiness: string | null;
   caseUnavailable: boolean;
 }) {
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  function handleDeleteCase() {
+    if (
+      !caseId ||
+      !window.confirm(
+        `Delete ${name}? This removes its answers, uploaded files, and generated PDFs from this computer. It cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    deleteCase(caseId)
+      .then(({ kept_files: keptFiles }) => {
+        clearSavedCaseId();
+        if (keptFiles.length) {
+          // The case is gone, so this is the only chance to say which files are left.
+          window.alert(
+            `The case was deleted, but these files are open in another program. Close them and delete them yourself:\n\n${keptFiles.join("\n")}`,
+          );
+        }
+        window.location.assign("/prescreen");
+      })
+      .catch((error) => {
+        setDeleteError(error instanceof Error ? error.message : "Could not delete this case.");
+        setIsDeleting(false);
+      });
+  }
+
   return (
     <details className="group relative min-w-0">
       <summary
@@ -232,6 +263,23 @@ function CaseSwitcher({
         >
           Start a new case
         </button>
+        {caseId && name ? (
+          <div className="border-t border-line pt-3">
+            <button
+              type="button"
+              onClick={handleDeleteCase}
+              disabled={isDeleting}
+              className="w-fit text-sm font-semibold text-red-800 underline-offset-4 hover:underline disabled:opacity-50"
+            >
+              {isDeleting ? "Deleting..." : "Delete this case"}
+            </button>
+            {deleteError ? (
+              <p role="alert" className="mt-1 text-xs text-red-800">
+                {deleteError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </details>
   );

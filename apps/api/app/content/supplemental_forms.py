@@ -19,7 +19,7 @@ from app.content.family_questionnaires import (
 
 SUPPLEMENTAL_FORMS_VERIFIED_ON = "2026-04-28"
 I765_VERIFIED_ON = "2026-05-09"
-I131_VERIFIED_ON = "2026-04-29"
+I131_VERIFIED_ON = "2026-12-31"
 I864_HOUSEHOLD_HELP_VERIFIED_ON = "2026-05-02"
 I864_EDITION_VERIFIED_ON = "2026-10-30"
 
@@ -677,16 +677,16 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
     {
         "id": "i131_page_06_contact_review",
         "title": "Applicant Contact and Review",
-        "pdf_part": "Parts 10-13",
+        "pdf_part": "Parts 9-12",
         "local_pdf_pages": [11, 12, 13, 14],
         "questions": [
-            q("beneficiary_phone", "Applicant daytime phone number", "text", required=False, pdf_ref="Part 10, Item 1", db_path="intake.beneficiary_phone"),
-            q("beneficiary_mobile_phone", "Applicant mobile phone number", "text", required=False, pdf_ref="Part 10, Item 2"),
-            q("beneficiary_email", "Applicant email address", "text", pdf_ref="Part 10, Item 3", db_path="intake.beneficiary_email"),
-            q("applicant_reviewed_certification", "Applicant has reviewed the certification and understands the form must be signed", "boolean", pdf_ref="Part 10", ideal_answer=True, risk_when=False, risk_code="unsigned_form_risk"),
-            q("interpreter_used", "Was an interpreter used?", "boolean", required=False, pdf_ref="Part 11", ideal_answer=False),
-            q("preparer_used", "Was a preparer used?", "boolean", required=False, pdf_ref="Part 12", ideal_answer=False),
-            q("additional_information_needed", "Is additional information needed on the continuation page?", "boolean", required=False, pdf_ref="Part 13", ideal_answer=False),
+            q("beneficiary_phone", "Applicant daytime phone number", "text", required=False, pdf_ref="Part 9, Item 1", db_path="intake.beneficiary_phone"),
+            q("beneficiary_mobile_phone", "Applicant mobile phone number", "text", required=False, pdf_ref="Part 9, Item 2"),
+            q("beneficiary_email", "Applicant email address", "text", pdf_ref="Part 9, Item 3", db_path="intake.beneficiary_email"),
+            q("applicant_reviewed_certification", "Applicant has reviewed the certification and understands the form must be signed", "boolean", pdf_ref="Part 9", ideal_answer=True, risk_when=False, risk_code="unsigned_form_risk"),
+            q("interpreter_used", "Was an interpreter used?", "boolean", required=False, pdf_ref="Part 10", ideal_answer=False),
+            q("preparer_used", "Was a preparer used?", "boolean", required=False, pdf_ref="Part 11", ideal_answer=False),
+            q("additional_information_needed", "Is additional information needed on the continuation page?", "boolean", required=False, pdf_ref="Part 12", ideal_answer=False),
         ],
     },
 ]
@@ -926,7 +926,7 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
         "form_key": "i131",
         "form_code": "I-131",
         "title": "Application for Travel Documents, Parole Documents, and Arrival/Departure Records",
-        "version": "i131-01-20-25-local-v1",
+        "version": "i131-04-22-26-local-v1",
         "verified_on": I131_VERIFIED_ON,
         "official_url": "https://www.uscis.gov/i-131",
         "official_pdf_url": "https://www.uscis.gov/sites/default/files/document/forms/i-131.pdf",
@@ -936,7 +936,7 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
                 "label": "USCIS Form I-131 landing page",
                 "url": "https://www.uscis.gov/i-131",
                 "verified_on": I131_VERIFIED_ON,
-                "notes": "USCIS page listed edition 01/20/25 when checked; verify current edition and fees before filing.",
+                "notes": "USCIS page listed edition 04/22/26 when checked; verify current edition and fees before filing.",
             },
             {
                 "label": "USCIS Form I-131 Instructions PDF",

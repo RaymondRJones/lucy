@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.entities import ChecklistProgressStatus
+from app.services.case_facts import decimal_number, whole_number
 
 
 class PersonRead(BaseModel):
@@ -22,6 +23,11 @@ class PersonRead(BaseModel):
     entered_us_legally: bool | None = None
     current_immigration_status: str | None = None
     annual_income: float | None = None
+
+    @field_validator("annual_income", mode="before")
+    @classmethod
+    def drop_unreadable_income(cls, value: Any) -> float | None:
+        return decimal_number(value)
     employment_status: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -32,6 +38,12 @@ class MarriageRead(BaseModel):
     first_marriage_for_both: bool | None = None
     has_children: bool | None = None
     household_size: int | None = None
+
+    @field_validator("household_size", mode="before")
+    @classmethod
+    def drop_unreadable_household_size(cls, value: Any) -> int | None:
+        # A case saved before this was checked may hold a fraction, which must not make the case list fail.
+        return whole_number(value)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -191,6 +203,8 @@ class UploadConfirmRequest(BaseModel):
     has_translation: bool | None = None
     extracted_fields: dict[str, Any] | None = None
     extraction_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Removes the checklist item's earlier files once this one is saved.
+    replace_existing: bool = False
 
 
 class UploadedDocumentRead(BaseModel):
@@ -383,6 +397,15 @@ class G1450GeneratedPdfRead(BaseModel):
     download_url: str
 
 
+class CaseDeletedRead(BaseModel):
+    # Files that could not be deleted, such as a PDF open in another program.
+    kept_files: list[str]
+
+
+class PaymentFilesDeletedRead(CaseDeletedRead):
+    deleted_count: int
+
+
 class G1450GenerateResponseRead(BaseModel):
     case_id: UUID
     generated: list[G1450GeneratedPdfRead]
@@ -504,9 +527,6 @@ class I485FormFillPreviewRead(BaseModel):
 
 
 class I485PdfGenerateRequest(BaseModel):
-    template_path: str | None = None
-    output_path: str | None = None
-    output_dir: str | None = None
     allow_incomplete: bool = True
 
 
@@ -592,9 +612,6 @@ class FormFillPreviewRead(BaseModel):
 
 
 class FormPdfGenerateRequest(BaseModel):
-    template_path: str | None = None
-    output_path: str | None = None
-    output_dir: str | None = None
     allow_incomplete: bool = True
 
 

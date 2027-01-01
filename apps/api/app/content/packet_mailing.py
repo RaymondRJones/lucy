@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-PACKET_MAILING_VERIFIED_ON = "2026-11-01"
-PACKET_MAILING_SOURCE_LAST_REVIEWED = "2024-10-11"
+PACKET_MAILING_VERIFIED_ON = "2026-12-31"
+PACKET_MAILING_SOURCE_LAST_REVIEWED = "2026-12-01"
 PACKET_MAILING_SOURCE_URL = (
     "https://www.uscis.gov/forms/all-forms/"
     "uscis-lockbox-filing-locations-chart-for-certain-family-based-forms"
@@ -17,32 +17,32 @@ I485_FILING_ADDRESS_SOURCE_URL = (
     "https://www.uscis.gov/forms/all-forms/"
     "direct-filing-addresses-for-form-i-485-application-to-register-permanent-residence-or-adjust-status"
 )
-# Checked 2026-11-01 at PACKET_MAILING_SOURCE_URL, I485_FILING_ADDRESS_SOURCE_URL, and
-# https://www.uscis.gov/uscis-lockbox-filing-locations-chart. The stored table has matched the family-based chart since
-# 2026-04-30 and USCIS's updates list has no family-chart entry since Sept. 2024, but the I-485 alert does not exclude
-# family-based filings, and https://www.uscis.gov/i-130 names only Chicago and Phoenix for U.S. residents while the chart
-# also routes to Dallas and Elgin. Remove this once USCIS settles the question.
-LOCKBOX_ADDRESS_CAVEAT = (
-    "USCIS changed the filing locations for Forms I-130 and I-485 on Oct. 7, 2026, without saying whether family-based "
-    "filings moved. Its notice appears on the non-family-based chart but not on the family-based chart used here, which "
-    "still shows a last review of Oct. 11, 2024. Confirm this address on the live USCIS pages or with the USCIS Contact "
-    "Center before mailing."
+# Checked 2026-12-31 at PACKET_MAILING_SOURCE_URL. The Form I-130 and I-765 address pages send Forms I-130 and I-765 filed
+# with a family-based Form I-485 to this chart.
+LOCKBOX_ADDRESS_NOTE = (
+    "USCIS changed the filing locations for family-based forms on Dec. 1, 2026. It accepts forms sent to a prior location "
+    "only if they are postmarked on or before Jan. 4, 2027. Confirm this address on the live USCIS chart before mailing."
 )
 
-# "Last Reviewed/Updated" on each address page, verified 2026-10-30. A change means addresses need rechecking.
+# "Last Reviewed/Updated" on each address page, verified 2026-12-31. A change means addresses need rechecking.
 ADDRESS_SOURCES_LAST_REVIEWED = {
     PACKET_MAILING_SOURCE_URL: PACKET_MAILING_SOURCE_LAST_REVIEWED,
-    I130_FILING_ADDRESS_SOURCE_URL: "2026-10-07",
-    I765_FILING_ADDRESS_SOURCE_URL: "2026-10-07",
-    I131_FILING_ADDRESS_SOURCE_URL: "2026-10-07",
-    I485_FILING_ADDRESS_SOURCE_URL: "2026-10-07",
+    I130_FILING_ADDRESS_SOURCE_URL: "2026-11-10",
+    I765_FILING_ADDRESS_SOURCE_URL: "2026-12-29",
+    I131_FILING_ADDRESS_SOURCE_URL: "2026-12-15",
+    I485_FILING_ADDRESS_SOURCE_URL: "2026-11-10",
 }
 
 LOCATION_LABELS = {
     "AL": "Alabama",
     "AK": "Alaska",
+    "AS": "American Samoa",
     "AZ": "Arizona",
     "AR": "Arkansas",
+    # Military mail codes, labeled as the USCIS chart prints them.
+    "AA": "Armed Forces \u2013 America",
+    "AE": "Armed Forces \u2013 Europe",
+    "AP": "Armed Forces \u2013 Pacific",
     "CA": "California",
     "CO": "Colorado",
     "CT": "Connecticut",
@@ -60,9 +60,11 @@ LOCATION_LABELS = {
     "KY": "Kentucky",
     "LA": "Louisiana",
     "ME": "Maine",
+    "MH": "Marshall Islands",
     "MD": "Maryland",
     "MA": "Massachusetts",
     "MI": "Michigan",
+    "FM": "Micronesia",
     "MN": "Minnesota",
     "MS": "Mississippi",
     "MO": "Missouri",
@@ -79,6 +81,7 @@ LOCATION_LABELS = {
     "OH": "Ohio",
     "OK": "Oklahoma",
     "OR": "Oregon",
+    "PW": "Palau",
     "PA": "Pennsylvania",
     "PR": "Puerto Rico",
     "RI": "Rhode Island",
@@ -129,21 +132,6 @@ LOCKBOXES: dict[str, dict[str, Any]] = {
             "Lewisville, TX 75067-8003",
         ],
     },
-    "elgin": {
-        "lockbox": "USCIS Elgin Lockbox",
-        "usps_address_lines": [
-            "USCIS",
-            "Attn: AOS",
-            "P.O. Box 4109",
-            "Carol Stream, IL 60197-4109",
-        ],
-        "private_carrier_address_lines": [
-            "USCIS",
-            "Attn: AOS (Box 4109)",
-            "2500 Westfield Drive",
-            "Elgin, IL 60124-7836",
-        ],
-    },
     "phoenix": {
         "lockbox": "USCIS Phoenix Lockbox",
         "usps_address_lines": [
@@ -176,26 +164,13 @@ LOCKBOXES: dict[str, dict[str, Any]] = {
     },
 }
 
+# In the chart's order, which the daily check compares word for word.
 LOCKBOX_BY_LOCATION = {
+    "GA": "dallas",
+    "MS": "dallas",
     "TX": "dallas",
-    "DE": "elgin",
-    "GA": "elgin",
-    "IN": "elgin",
-    "IA": "elgin",
-    "KS": "elgin",
-    "MD": "elgin",
-    "MI": "elgin",
-    "MS": "elgin",
-    "MO": "elgin",
-    "NE": "elgin",
-    "NY": "elgin",
-    "NC": "elgin",
-    "ND": "elgin",
-    "PA": "elgin",
-    "SD": "elgin",
-    "VA": "elgin",
-    "WV": "elgin",
-    "WI": "elgin",
+    "VA": "dallas",
+    "WV": "dallas",
     "AL": "phoenix",
     "AK": "phoenix",
     "AZ": "phoenix",
@@ -203,35 +178,56 @@ LOCKBOX_BY_LOCATION = {
     "CO": "phoenix",
     "HI": "phoenix",
     "ID": "phoenix",
+    "KS": "phoenix",
     "KY": "phoenix",
     "LA": "phoenix",
     "MT": "phoenix",
+    "NE": "phoenix",
     "NV": "phoenix",
     "NM": "phoenix",
+    "NY": "phoenix",
+    "ND": "phoenix",
     "OK": "phoenix",
     "OR": "phoenix",
+    "SD": "phoenix",
     "TN": "phoenix",
     "UT": "phoenix",
     "WA": "phoenix",
     "WY": "phoenix",
+    "AS": "chicago",
+    "AA": "chicago",
+    "AE": "chicago",
+    "AP": "chicago",
     "CA": "chicago",
     "MP": "chicago",
     "CT": "chicago",
+    "DE": "chicago",
     "DC": "chicago",
     "FL": "chicago",
     "GU": "chicago",
     "IL": "chicago",
+    "IN": "chicago",
+    "IA": "chicago",
     "ME": "chicago",
+    "MH": "chicago",
+    "MD": "chicago",
     "MA": "chicago",
+    "MI": "chicago",
+    "FM": "chicago",
     "MN": "chicago",
+    "MO": "chicago",
     "NH": "chicago",
     "NJ": "chicago",
+    "NC": "chicago",
     "OH": "chicago",
+    "PW": "chicago",
+    "PA": "chicago",
     "PR": "chicago",
     "RI": "chicago",
     "SC": "chicago",
     "VI": "chicago",
     "VT": "chicago",
+    "WI": "chicago",
 }
 
 PRIVATE_CARRIER_VALUES = {"private", "fedex", "ups", "dhl", "carrier"}
@@ -280,8 +276,7 @@ def mailing_recommendation_for_location(value: str | None, carrier: str = "usps"
         "note": (
             "For family-based Forms I-130, I-131, I-485, I-765, I-824, or I-864, "
             "USCIS routes the packet by where the filer lives and the delivery method. "
-            "The USCIS address pages for Forms I-130, I-485, I-765, and I-131 send these family-based filings to this "
-            "lockbox chart, checked 2026-11-01. The separate addresses USCIS lists for Form I-130 filed alone do not "
-            f"apply to this packet. {LOCKBOX_ADDRESS_CAVEAT}"
+            "The separate addresses USCIS lists for Form I-130 filed alone do not apply to this packet. "
+            f"{LOCKBOX_ADDRESS_NOTE}"
         ),
     }

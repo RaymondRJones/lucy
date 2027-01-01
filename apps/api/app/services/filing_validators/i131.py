@@ -207,7 +207,6 @@ def _check_i131_supporting_evidence(
         "beneficiary_passport_bio": "Official photo identity document, such as a passport identity page",
         "beneficiary_i94": "Current status or I-94 evidence",
         "beneficiary_passport_photos": "Two passport-style photos",
-        "travel_explanation_i131": "Travel explanation and supporting evidence",
     }
     for checklist_code, label in supporting_evidence.items():
         if checklist_code in upload_codes:

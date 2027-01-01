@@ -4,7 +4,9 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 from sqlmodel import Session, SQLModel, create_engine
+from test_packet_assembly import write_one_page_pdf
 
+from app.core.config import settings
 from app.models.entities import CaseRecord, UploadedDocument
 from app.services.checklist import generate_checklist
 from app.services.i485 import save_i485_page_answers
@@ -199,7 +201,9 @@ def test_generate_checklist_preserves_manual_status_after_confirmed_upload():
     assert by_code["form_i130"].completion_status == "almost_done"
 
 
-def test_run_qa_uses_confirmed_uploads_without_overwriting_workflow_status():
+def test_run_qa_uses_confirmed_uploads_without_overwriting_workflow_status(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "upload_dir", tmp_path)
+    write_one_page_pdf(tmp_path / "I-130.pdf")
     session = make_session()
     case = create_case(session)
     upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
@@ -216,7 +220,7 @@ def test_run_qa_uses_confirmed_uploads_without_overwriting_workflow_status():
             case_id=case.id,
             checklist_item_code="form_i130",
             original_filename="I-130.pdf",
-            stored_filename=f"{uuid4()}-I-130.pdf",
+            stored_filename="I-130.pdf",
             mime_type="application/pdf",
             file_size=45678,
             upload_status="confirmed",

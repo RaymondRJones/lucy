@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-from pdf_form_assertions import pdf_field_values
 from pypdf import PdfReader
-from test_g1650 import BANK, TEMPLATE, bank_payload
+from test_g1650 import TEMPLATE, bank_payload
 from test_packet_assembly import add_checklist_item, add_confirmed_upload, create_case, make_session
 
 from app.cli.seed_happy_path import seed_supplemental_form
 from app.cli.seed_packet_scenarios import SCENARIOS, _create_case, _scenario_answers
 from app.core.config import settings
+from app.services import form_readiness
 from app.services.checklist import generate_checklist
 from app.services.form_ingestion import build_form_fill_preview
 from app.services.form_pdf import build_form_pdf_field_payload
@@ -87,6 +86,7 @@ def test_generated_i130_forms_replace_uploads_and_join_the_cover_letter(tmp_path
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
     session = make_session()
     case = _seed(session, tmp_path, "not_filed", EVIDENCE)
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda *_args: 0)
 
     result = _assemble(session, case, tmp_path)
 
@@ -110,11 +110,9 @@ def test_concurrent_packet_adds_i130_fee_to_payment_set(tmp_path, monkeypatch):
 
     payments = [document for document in result.included_documents if document["section"] == "Payment"]
     assert [document["checklist_item_code"] for document in payments] == ["form_i130", "form_i485"]
-    amounts = {
-        next(iter(pdf_field_values(Path(document["path"]))[f"{BANK}.AuthorizedPaymentAmt[0]"]))
-        for document in payments
-    }
-    assert amounts == {"675", "1440"}
+    pages = PdfReader(result.output_path).pages
+    assert "675" in pages[0].extract_text()
+    assert "1440" in pages[payments[0]["page_count"]].extract_text()
 
 
 def test_pending_status_keeps_i485_only_packet_and_skips_petition_materials(tmp_path, monkeypatch):

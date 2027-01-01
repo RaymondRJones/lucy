@@ -40,6 +40,11 @@ from app.services.pdf_fields import (
 )
 
 DEFAULT_FORM_OUTPUT_DIR = settings.generated_dir
+# Edition 04/22/26 added this box to Part 2, Item 2. Lucy does not collect it, and copying the current date could be wrong.
+I131_OTHER_NAME_BIRTH_DATE_WARNING = (
+    "Form I-131 Part 2, Item 2 asks for the date of birth used with each other name. Lucy leaves it blank, so write it in "
+    "before signing."
+)
 
 DATE_QUESTION_IDS = {
     "beneficiary_date_of_birth",
@@ -290,9 +295,9 @@ TEXT_FIELD_MAP: dict[str, dict[str, tuple[str, ...]]] = {
         "i131_travel_purpose": ("P7_Line2_Purpose[0]",),
         "i131_countries_to_visit": ("P7_Line3_ListCountries[0]",),
         "i131_expected_trip_length": ("P7_Line5_ExpectedLengthTrip[0]",),
-        "beneficiary_phone": ("Part10_Line1_DayPhone[0]",),
-        "beneficiary_mobile_phone": ("Part10_Line2_MobilePhone[0]",),
-        "beneficiary_email": ("Part10_Line3_Email[0]",),
+        "beneficiary_phone": ("Part9_Line1_DayPhone[0]",),
+        "beneficiary_mobile_phone": ("Part9_Line2_MobilePhone[0]",),
+        "beneficiary_email": ("Part9_Line3_Email[0]",),
     },
 }
 
@@ -421,8 +426,8 @@ CHECKBOX_FIELD_MAP: dict[str, dict[str, dict[Any, tuple[str, str]]]] = {
             False: ("P4_Line4_YesNo[1]", "/N"),
         },
         "i131_processing_location": {
-            "domestic_address": ("P4_Line7a[1]", "/A"),
-            "overseas_office": ("P4_Line7a[0]", "/B"),
+            "domestic_address": ("P4_Line7a[0]", "/A"),
+            "overseas_office": ("P4_Line7a[1]", "/B"),
         },
         "i131_trip_count": {
             "one": ("P7_Line4_CB[0]", "/O"),
@@ -435,7 +440,7 @@ I130A_FOREIGN_EMPLOYER_KEY = "beneficiary_foreign_employer_or_school"
 
 # Part 4, Item 7.b applies only when a travel document is collected overseas.
 I131_OVERSEAS_PROCESSING_QUESTIONS = {"i131_processing_city", "i131_processing_country"}
-# Edition 01/20/25 says "If you are applying for an Advance Parole Document, SKIP to Part 7" before Item 7,
+# Edition 04/22/26 says "If you are applying for an Advance Parole Document, SKIP to Part 7" before Item 7,
 # so delivery of a reentry permit or refugee travel document stays blank on an advance parole request.
 I131_TRAVEL_DOCUMENT_DELIVERY_QUESTIONS = {"i131_processing_location", *I131_OVERSEAS_PROCESSING_QUESTIONS}
 
@@ -530,7 +535,7 @@ OTHER_NAME_MAPPINGS = {
             for row in (1, 2, 3)
         ),
         limits=(34, 26, 21),
-        continuation_slot=("Part13_Line3_PageNumber[0]", "Part13_Line3_PartNumber[0]", "Part13_Line3_ItemNumber[0]", "Part13_Line3_AdditionalInfo[0]"),
+        continuation_slot=("Part12_Line3_PageNumber[0]", "Part12_Line3_PartNumber[0]", "Part12_Line3_ItemNumber[0]", "Part12_Line3_AdditionalInfo[0]"),
         page_number="5",
         wrap_width=85,
         max_lines=4,
@@ -1002,6 +1007,8 @@ def generate_form_pdf_from_answers(
         warnings.append("Some answered questionnaire fields do not yet have explicit PDF field mappings.")
     if payload.missing_template_fields:
         warnings.append("Some mapped PDF fields were not present in the selected template.")
+    if normalized_form_key == "i131" and value_is_answered(answers.get("beneficiary_other_names")):
+        warnings.append(I131_OTHER_NAME_BIRTH_DATE_WARNING)
     warnings.extend(field_length_warning(reader, payload.text_values))
     warnings.extend(unprintable_character_warning(writer))
     overflowing = overlong_field_names(reader, payload.text_values)

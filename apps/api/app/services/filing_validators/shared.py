@@ -230,7 +230,7 @@ def template_metadata(template_path: Path) -> dict[str, Any]:
     """Returns a blank PDF's path and identifying details for a report."""
     if not template_path.exists():
         return {
-            "path": str(template_path),
+            "path": template_path.as_posix(),
             "exists": False,
             "page_count": 0,
             "field_count": 0,
@@ -243,7 +243,7 @@ def template_metadata(template_path: Path) -> dict[str, Any]:
         fields = reader.get_fields() or {}
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return {
-            "path": str(template_path),
+            "path": template_path.as_posix(),
             "exists": True,
             "page_count": 0,
             "field_count": 0,
@@ -251,7 +251,7 @@ def template_metadata(template_path: Path) -> dict[str, Any]:
             "error": f"Template PDF could not be read: {exc}",
         }
     return {
-        "path": str(template_path),
+        "path": template_path.as_posix(),
         "exists": True,
         "page_count": len(reader.pages),
         "field_count": len(fields),
@@ -595,7 +595,7 @@ def form_result(
         "required_field_count": required_field_count,
         "missing_required_count": sum(1 for issue in issues if issue["code"].endswith("_missing_required")),
         "template_field_count": template_field_count,
-        "template_path": str(template_path) if template_path else None,
+        "template_path": template_path.as_posix() if template_path else None,
         "source": source_payload(form_code),
         "metadata": metadata or {},
         "issues": issues,

@@ -9,7 +9,7 @@ from sqlmodel import Session
 
 from app.content.prescreen import PRESCREEN_QUESTIONS
 from app.services.case_facts import enrich_case_fact_aliases
-from app.services.intake import get_merged_case_intake, upsert_intake_step
+from app.services.intake import check_case_values, get_merged_case_intake, upsert_intake_step
 from app.services.rules.prescreen import (
     I130_ALREADY_FILED_STATUSES,
     PrescreenRuleEngine,
@@ -186,6 +186,7 @@ def save_prescreen_answers(session: Session, case_id: UUID, answers: dict[str, A
     """Saves prescreen answers and updates the case facts."""
     current_state = get_prescreen_state(session, case_id)
     merged_answers = {**current_state["answers"], **answers}
+    check_case_values(_project_prescreen_answers(answers))
     projection = _project_prescreen_answers(merged_answers)
     upsert_intake_step(session, case_id, PRESCREEN_STEP_KEY, projection)
     return get_prescreen_state(session, case_id)

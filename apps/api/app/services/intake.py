@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.models.entities import CaseRecord, IntakeResponse, MarriageRecord, PersonRecord, utcnow
-from app.services.case_facts import enrich_case_fact_aliases
+from app.services.case_facts import decimal_number, enrich_case_fact_aliases, value_is_answered, whole_number
 from app.services.rules.case_facts import CaseFactsContext, CaseFactsRuleEngine
 
 REQUIRED_FIELDS = {
@@ -135,7 +135,26 @@ def _parse_date(value: Any) -> date | None:
         return None
     if isinstance(value, date):
         return value
-    return date.fromisoformat(str(value))
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def check_case_values(values: dict[str, Any]) -> None:
+    """Raises ValueError for an answer the case record cannot hold, before it is saved.
+
+    Imported documents skip this check; the projection leaves out values it cannot read.
+    """
+    household_size = values.get("household_size")
+    if value_is_answered(household_size) and (whole_number(household_size) or 0) < 1:
+        raise ValueError("Household size must be a whole number of 1 or more.")
+    annual_income = values.get("annual_income")
+    if value_is_answered(annual_income) and decimal_number(annual_income) is None:
+        raise ValueError("Annual income must be a number.")
+    marriage_date = values.get("marriage_date")
+    if value_is_answered(marriage_date) and _parse_date(marriage_date) is None:
+        raise ValueError("Marriage date must be a real date in YYYY-MM-DD format.")
 
 
 def apply_case_projection(session: Session, case_id: UUID, merged: dict[str, Any]) -> None:
@@ -161,7 +180,8 @@ def apply_case_projection(session: Session, case_id: UUID, merged: dict[str, Any
     petitioner.country_of_birth = normalize_country(
         merged.get("petitioner_country_of_birth") or petitioner.country_of_birth
     )
-    petitioner.annual_income = merged.get("annual_income", petitioner.annual_income)
+    if "annual_income" in merged:
+        petitioner.annual_income = decimal_number(merged["annual_income"])
     petitioner.employment_status = merged.get("employment_status", petitioner.employment_status)
     petitioner.updated_at = utcnow()
 
@@ -190,7 +210,8 @@ def apply_case_projection(session: Session, case_id: UUID, merged: dict[str, Any
         "first_marriage_for_both", marriage.first_marriage_for_both
     )
     marriage.has_children = merged.get("has_children", marriage.has_children)
-    marriage.household_size = merged.get("household_size", marriage.household_size)
+    if "household_size" in merged:
+        marriage.household_size = whole_number(merged["household_size"])
     marriage.updated_at = utcnow()
 
 

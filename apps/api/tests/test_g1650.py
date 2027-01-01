@@ -156,13 +156,11 @@ def test_packet_merges_one_g1650_per_fee_and_keeps_bank_details_out_of_manifest(
     payments = [document for document in result.included_documents if document["form_key"] == "g1650"]
     assert [document["checklist_item_code"] for document in payments] == ["form_i485", "form_i765", "form_i131"]
     assert all(document["label"].startswith("Form G-1650 payment") for document in payments)
-    amounts = {
-        path.name.split("-g-1650")[0][-5:]: next(
-            iter(pdf_field_values(path)[f"{BANK}.AuthorizedPaymentAmt[0]"])
-        )
-        for path in tmp_path.glob("*-g-1650.pdf")
-    }
-    assert sorted(amounts.values()) == ["1440", "260", "630"]
+    pages = PdfReader(result.output_path).pages
+    for index, amount in enumerate(("1440", "260", "630")):
+        assert amount in pages[index * payments[0]["page_count"]].extract_text()
+    # The packet holds the only copy of the bank details.
+    assert list(tmp_path.glob("*-g-1650.pdf")) == []
     manifest = result.manifest_path.read_text()
     assert SAMPLE_ACCOUNT not in manifest
     assert SAMPLE_ROUTING not in manifest
@@ -179,12 +177,12 @@ def test_packet_merges_one_g1650_per_fee_and_keeps_bank_details_out_of_manifest(
     [("form_i130", "675.00"), ("form_i485", "1440.00"), ("form_i765", "260.00"), ("form_i131", "630.00")],
 )
 def test_fee_table_matches_verified_g1055_edition(code: str, fee: str):
-    assert FEE_SCHEDULE_EDITION == "10/26/26"
+    assert FEE_SCHEDULE_EDITION == "11/30/26"
     assert G1450_FORM_FEES[code]["paper_fee"] == fee
 
 
 def test_every_location_has_a_mailing_recommendation_with_verification_date():
     for location in LOCKBOX_BY_LOCATION:
         recommendation = mailing_recommendation_for_location(location)
-        assert recommendation["verified_on"] == "2026-11-01"
-        assert "Oct. 7, 2026" in recommendation["note"]
+        assert recommendation["verified_on"] == "2026-12-31"
+        assert "Dec. 1, 2026" in recommendation["note"]

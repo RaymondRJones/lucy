@@ -22,6 +22,7 @@ import {
 import {
   apiUrl,
   confirmUpload,
+  deletePaymentFiles,
   deleteUpload,
   generateChecklist,
   generatePacketAssembly,
@@ -93,8 +94,12 @@ const DEFAULT_BANK_FORM: G1650BankDetails = {
 const US_LOCATIONS = [
   ["AL", "Alabama"],
   ["AK", "Alaska"],
+  ["AS", "American Samoa"],
   ["AZ", "Arizona"],
   ["AR", "Arkansas"],
+  ["AA", "Armed Forces - America"],
+  ["AE", "Armed Forces - Europe"],
+  ["AP", "Armed Forces - Pacific"],
   ["CA", "California"],
   ["CO", "Colorado"],
   ["CT", "Connecticut"],
@@ -112,9 +117,11 @@ const US_LOCATIONS = [
   ["KY", "Kentucky"],
   ["LA", "Louisiana"],
   ["ME", "Maine"],
+  ["MH", "Marshall Islands"],
   ["MD", "Maryland"],
   ["MA", "Massachusetts"],
   ["MI", "Michigan"],
+  ["FM", "Micronesia"],
   ["MN", "Minnesota"],
   ["MS", "Mississippi"],
   ["MO", "Missouri"],
@@ -131,6 +138,7 @@ const US_LOCATIONS = [
   ["OH", "Ohio"],
   ["OK", "Oklahoma"],
   ["OR", "Oregon"],
+  ["PW", "Palau"],
   ["PA", "Pennsylvania"],
   ["PR", "Puerto Rico"],
   ["RI", "Rhode Island"],
@@ -326,7 +334,7 @@ export function PacketAssemblyWorkspace() {
   const [checklist, setChecklist] = useState<ChecklistResponse | null>(null);
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [uploadDrafts, setUploadDrafts] = useState<Record<string, UploadDraft>>({});
-  const [replacingCodes, setReplacingCodes] = useState<Set<string>>(new Set());
+  const [addingFiles, setAddingFiles] = useState<Record<string, "replace" | "add">>({});
   const [stateCode, setStateCode] = useState("");
   const [carrier, setCarrier] = useState<"usps" | "private">("usps");
   const [includeSupportingEvidence, setIncludeSupportingEvidence] = useState(true);
@@ -490,9 +498,7 @@ export function PacketAssemblyWorkspace() {
       sum + group.items.filter((item) => !GENERATED_ONLY_UPLOAD_CODES.has(item.code) && !NOT_EVIDENCE_CODES.has(item.code)).length,
     0,
   );
-  const confirmedPdfUploads = uploads.filter(
-    (upload) => upload.upload_status === "confirmed" && upload.mime_type === "application/pdf",
-  ).length;
+  const confirmedUploads = uploads.filter((upload) => upload.upload_status === "confirmed").length;
   const paymentUploads = uploadsByCode.get("payment_g1450") ?? [];
   const packetPaymentOptions = useMemo(
     () =>
@@ -557,7 +563,7 @@ export function PacketAssemblyWorkspace() {
     const draft = uploadDrafts[item.code] ?? defaultUploadDraft();
     const file = draft.file;
     if (!file) {
-      setMessage(`Choose a PDF for ${item.label}.`);
+      setMessage(`Choose a file for ${item.label}.`);
       return;
     }
     if (fileExceedsUploadLimit(file)) {
@@ -579,8 +585,10 @@ export function PacketAssemblyWorkspace() {
             document_type: item.code,
             document_language: draft.documentLanguage,
             has_translation: draft.hasTranslation,
+            replace_existing: addingFiles[item.code] === "replace",
           });
           const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
+          setCaseSummary(await getCase(caseSummary.id));
           setChecklist(loadedChecklist);
           setUploads(loadedUploads);
           setPaymentOptions(loadedPaymentOptions);
@@ -588,11 +596,12 @@ export function PacketAssemblyWorkspace() {
             ...current,
             [item.code]: defaultUploadDraft(),
           }));
-          setReplacingCodes((current) => {
-            const next = new Set(current);
-            next.delete(item.code);
+          setAddingFiles((current) => {
+            const next = { ...current };
+            delete next[item.code];
             return next;
           });
+          setResult(null);
           setMessage(`Uploaded ${file.name}.`);
         })
         .catch((error) => {
@@ -632,6 +641,7 @@ export function PacketAssemblyWorkspace() {
             has_translation: false,
           });
           const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
+          setCaseSummary(await getCase(caseSummary.id));
           setChecklist(loadedChecklist);
           setUploads(loadedUploads);
           setPaymentOptions(loadedPaymentOptions);
@@ -661,6 +671,7 @@ export function PacketAssemblyWorkspace() {
       deleteUpload(upload.id)
         .then(async () => {
           const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
+          setCaseSummary(await getCase(caseSummary.id));
           setChecklist(loadedChecklist);
           setUploads(loadedUploads);
           setPaymentOptions(loadedPaymentOptions);
@@ -669,6 +680,39 @@ export function PacketAssemblyWorkspace() {
         })
         .catch((error) => {
           setMessage(error instanceof Error ? error.message : "Could not remove upload.");
+        });
+    });
+  }
+
+  function removePaymentFiles() {
+    if (!caseSummary) {
+      return;
+    }
+    if (
+      !window.confirm(
+        "Delete the payment forms and this packet PDF from this computer? Print the packet first. You can assemble it again later.",
+      )
+    ) {
+      return;
+    }
+    startTransition(() => {
+      deletePaymentFiles(caseSummary.id)
+        .then(({ kept_files: keptFiles }) => {
+          if (keptFiles.length) {
+            setMessage(`Close these files in your PDF viewer, then try again: ${keptFiles.join(", ")}`);
+            return;
+          }
+          setResult(null);
+          setPaymentForm(DEFAULT_PAYMENT_FORM);
+          setBankForm(DEFAULT_BANK_FORM);
+          setMessage(
+            paymentUploads.length
+              ? "Deleted the packet and generated payment forms. Your uploaded payment PDF is still here; remove it in Payment."
+              : "Deleted the packet and payment forms from this computer.",
+          );
+        })
+        .catch((error) => {
+          setMessage(error instanceof Error ? error.message : "Could not delete the payment files.");
         });
     });
   }
@@ -907,6 +951,16 @@ export function PacketAssemblyWorkspace() {
               ))}
             </ol>
             <p className="mt-3 break-all text-xs text-muted">Saved to {result.generated_pdf}</p>
+            {resultHasPayment ? (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-paper px-4 py-3">
+                <p className="min-w-0 flex-1 text-sm leading-6 text-muted">
+                  This PDF holds your full card or bank details. Delete it once it is printed.
+                </p>
+                <button type="button" onClick={removePaymentFiles} disabled={isPending} className={buttonClass("secondary", "sm")}>
+                  Delete payment files
+                </button>
+              </div>
+            ) : null}
           </Card>
 
           <Card as="aside" aria-labelledby="mailing-heading" className="h-fit">
@@ -1224,7 +1278,7 @@ export function PacketAssemblyWorkspace() {
               }
             />
             <p className="mt-2 text-xs text-muted">
-              PDF only, up to {MAX_PACKET_UPLOAD_SIZE_MB} MB per file. {confirmedPdfUploads} PDF{confirmedPdfUploads === 1 ? "" : "s"} uploaded so far.
+              PDF, JPG, or PNG, up to {MAX_PACKET_UPLOAD_SIZE_MB} MB per file. {confirmedUploads} file{confirmedUploads === 1 ? "" : "s"} uploaded so far.
             </p>
             {!groupedItems.length ? (
               <Notice tone="warning" className="mt-4" title="No checklist yet">
@@ -1289,7 +1343,7 @@ export function PacketAssemblyWorkspace() {
                             </span>
                             {generatedItems.some((item) => (uploadsByCode.get(item.code) ?? []).length) ? (
                               <div className="w-full">
-                                <p className="text-xs text-muted">Older uploaded copies are skipped. Remove them if you no longer need them.</p>
+                                <p className="text-xs text-muted">An uploaded copy prints only while that form still has required answers missing in Lucy. Remove it if you no longer need it.</p>
                                 <ul className="mt-1.5 flex flex-wrap gap-2">
                                   {Array.from(
                                     new Map(
@@ -1316,7 +1370,7 @@ export function PacketAssemblyWorkspace() {
                                     </Badge>
                                     {itemUploads.length ? <Badge tone="success">Attached</Badge> : null}
                                   </div>
-                                  {itemUploads.length && !replacingCodes.has(item.code) ? null : (
+                                  {itemUploads.length && !addingFiles[item.code] ? null : (
                                     <p className="mt-1 text-sm leading-6 text-muted">{item.what_to_save_now || item.description}</p>
                                   )}
                                   {itemUploads.length ? (
@@ -1331,23 +1385,52 @@ export function PacketAssemblyWorkspace() {
                                     </a>{" "}
                                     section above.
                                   </p>
-                                ) : itemUploads.length && !replacingCodes.has(item.code) ? (
-                                  <div className="self-center">
-                                    <button
-                                      type="button"
-                                      onClick={() => setReplacingCodes((current) => new Set(current).add(item.code))}
-                                      className={buttonClass("secondary", "sm")}
-                                    >
-                                      Replace or add
-                                    </button>
+                                ) : itemUploads.length && !addingFiles[item.code] ? (
+                                  <div className="flex flex-wrap gap-2 self-center">
+                                    {(
+                                      [
+                                        ["replace", itemUploads.length === 1 ? "Replace file" : "Replace all files"],
+                                        ["add", "Add another"],
+                                      ] as const
+                                    ).map(([mode, label]) => (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() => setAddingFiles((current) => ({ ...current, [item.code]: mode }))}
+                                        className={buttonClass("secondary", "sm")}
+                                      >
+                                        {label}
+                                        <span className="sr-only"> for {item.label}</span>
+                                      </button>
+                                    ))}
                                   </div>
                                 ) : (
                                   <div className="grid content-start gap-2">
+                                    {addingFiles[item.code] ? (
+                                      <p className="text-xs leading-5 text-muted">
+                                        {addingFiles[item.code] === "replace"
+                                          ? "The new file takes the place of what is attached now."
+                                          : "The new file prints after what is attached now."}{" "}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAddingFiles((current) => {
+                                              const next = { ...current };
+                                              delete next[item.code];
+                                              return next;
+                                            })
+                                          }
+                                          className="font-semibold text-pine underline-offset-4 hover:underline"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </p>
+                                    ) : null}
                                     <div className="flex items-center gap-2">
                                       <input
                                         id={fileInputId}
                                         type="file"
-                                        accept="application/pdf,.pdf"
+                                        accept=".pdf,.jpg,.jpeg,.png"
                                         onChange={(event) => updateDraft(item.code, { file: event.target.files?.[0] ?? null })}
                                         className="peer sr-only"
                                       />
@@ -1360,7 +1443,7 @@ export function PacketAssemblyWorkspace() {
                                         )}
                                       >
                                         <span className="truncate">
-                                          {draft.file ? draft.file.name : itemUploads.length ? "Replace or add a PDF" : "Choose a PDF"}
+                                          {draft.file ? draft.file.name : "Choose a file"}
                                         </span>
                                         <span className="sr-only"> for {item.label}</span>
                                       </label>
