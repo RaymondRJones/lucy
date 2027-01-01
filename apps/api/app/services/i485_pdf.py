@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 import textwrap
@@ -582,6 +582,8 @@ class GeneratedI485Pdf:
     mapped_questions: list[dict[str, Any]]
     unmapped_answered_questions: list[dict[str, Any]]
     missing_template_fields: list[str]
+    # The filled form before it was written, so a packet can copy its pages without reading the file back.
+    writer: PdfWriter = field(repr=False, compare=False)
 
 
 def _digits(value: Any) -> str:
@@ -2030,6 +2032,7 @@ def generate_i485_pdf_from_answers(
         mapped_questions=payload.mapped_questions,
         unmapped_answered_questions=payload.unmapped_answered_questions,
         missing_template_fields=payload.missing_template_fields,
+        writer=writer,
     )
 
 
