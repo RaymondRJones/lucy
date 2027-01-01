@@ -57,6 +57,7 @@ Run the smallest relevant set for the files you changed. For broad or risky chan
 
 ```bash
 npm run test:api
+npm run test:web
 npm run lint:api
 npm run lint:web
 npm run typecheck:web
@@ -69,7 +70,8 @@ Notes:
 - `npm run lint:api` runs Ruff. CI (`.github/workflows/ci.yml`) runs all of these on every pull request, plus a dependency audit.
 - `npm run check:uscis` compares stored editions, fee and address review dates, the family-based lockbox table, and blank templates with live USCIS pages. `.github/workflows/uscis-updates.yml` runs it daily and opens an issue on any difference.
 - `apps/api/tests/test_print_output.py` renders generated forms at print resolution and decodes every PDF417 barcode. Run it after changing PDF generation or replacing a template.
-- Tests write to a temporary directory set up in `apps/api/tests/conftest.py`, never to `storage/`.
+- `npm run test:web` runs the Playwright browser tests in `apps/web/e2e/` against its own servers, started by `scripts/test-web.mjs` on free ports with temporary data. Never start Playwright directly: the API would open `storage/`. Install the browser once with `npm exec --workspace web -- playwright install --only-shell chromium`.
+- API tests write to a temporary directory set up in `apps/api/tests/conftest.py`, never to `storage/`.
 - After changing Python dependencies in `apps/api/pyproject.toml`, regenerate `apps/api/requirements-dev.lock` with `uv pip compile apps/api/pyproject.toml --extra dev --universal --python-version 3.13 --no-header --no-annotate -o apps/api/requirements-dev.lock`.
 - `npm run build:web` is the main confidence check for frontend integration issues.
 - If you change ingestion, checklist, QA, or USCIS content behavior, run `npm run test:api`.
@@ -122,6 +124,7 @@ Use this as the responsibility map for changes.
 - `apps/api/app/cli/`: developer/import commands
 - `apps/api/tests/`: backend regression tests
 - `apps/web/app/`: app shell and page entry points
+- `apps/web/e2e/`: browser tests of the main flows
 - `apps/web/components/`: UI composition and interaction logic
 - `apps/web/lib/`: frontend API client and shared TypeScript types
 - `docs/`: architecture, data model, API, and rule documentation
@@ -178,6 +181,7 @@ Minimum verification by change type:
 - API/business-logic change: `npm run test:api`
 - Frontend change: `npm run typecheck:web` and `npm run build:web`
 - Web UX/presentation change: also run `npm run lint:web` when practical
+- Change to a flow the browser tests cover, such as its wording or buttons: `npm run test:web`
 - Ingestion/rules/QA change: `npm run test:api`, then re-run `npm run ingest:evidence` if the change affects imported case behavior
 
 ## PR And Commit Expectations

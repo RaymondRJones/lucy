@@ -453,13 +453,14 @@ def upload_binary(
     content = file.file.read()
     try:
         content_type = detect_upload_type(content)
+        problem = "This file is not a readable PDF, JPG, or PNG. If it is a locked or damaged PDF, save a new copy without a password."
     except UploadLimitError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        content_type, problem = None, str(exc)
     if content_type is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This file is not a readable PDF, JPG, or PNG. If it is a locked or damaged PDF, save a new copy without a password.",
-        )
+        if upload.upload_status == UploadStatus.requested.value:
+            # Nothing was stored, so a leftover record would only look like a file.
+            uploads_service.delete_upload(session, upload)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
 
     upload = save_upload_binary(session, upload, content, content_type, file.filename)
     return UploadedDocumentRead.model_validate(upload)

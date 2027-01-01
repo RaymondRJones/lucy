@@ -4,6 +4,9 @@
 !.env.example
 !.env.*.example
 .next
+.next-test
+playwright-report
+test-results
 .venv
 .venv*/
 node_modules

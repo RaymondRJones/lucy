@@ -144,7 +144,7 @@ Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address an
 - `POST /cases/{case_id}/uploads/request`
   - create upload metadata and return a local upload URL
 - `POST /uploads/{upload_id}/binary`
-  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file, and a PDF over 1,000 pages or an image over 110 megapixels also returns 400. Long filenames are shortened in `stored_filename`
+  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file, and a PDF over 1,000 pages or an image over 110 megapixels also returns 400. A rejected file's upload request is deleted. Long filenames are shortened in `stored_filename`
 - `POST /uploads/{upload_id}/confirm`
   - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files
   - confirming or deleting an upload refreshes an existing checklist and review

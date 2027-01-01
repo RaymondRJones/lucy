@@ -179,7 +179,14 @@ def test_upload_type_comes_from_the_file_contents(client, session):
     upload_id, rejected = _send(client, case_id, "joint_lease", b"not a pdf", "lease.pdf")
     assert rejected.status_code == 400
     assert "not a readable PDF" in rejected.json()["detail"]
-    assert client.post(f"{API}/uploads/{upload_id}/confirm", json={}).status_code == 400
+    assert client.post(f"{API}/uploads/{upload_id}/confirm", json={}).status_code == 404
+    assert client.get(f"{API}/cases/{case_id}/uploads").json() == []
+
+    request = client.post(
+        f"{API}/cases/{case_id}/uploads/request",
+        json={"checklist_item_code": "joint_lease", "original_filename": "lease.pdf", "mime_type": "application/pdf"},
+    ).json()
+    assert client.post(f"{API}/uploads/{request['upload_id']}/confirm", json={}).status_code == 400
 
     _, accepted = _send(client, case_id, "joint_lease", _image_bytes("PNG"), "lease.pdf")
     assert accepted.json()["mime_type"] == "image/png"

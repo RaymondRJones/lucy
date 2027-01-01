@@ -138,6 +138,24 @@ node scripts/python.mjs -m app.cli.clean_database
 
 It does not change backups or other copies of `storage/`.
 
+
+### Browser tests
+
+Install the test browser once, then run the suite:
+
+```bash
+npm exec --workspace web -- playwright install --only-shell chromium
+npm run test:web
+```
+
+The suite clicks through the main flows in Chromium: a new case, evidence uploads, packet assembly and payment deletion,
+case deletion, review, and a phone-width pass. It builds the web app and starts its own API and web servers on free ports
+with a temporary database and temporary folders, so it never touches `storage/` and can run beside `npm run dev:api` and
+`npm run dev:web`. It uses only made-up people and a published test card number.
+
+Pass Playwright options after `--`, such as `npm run test:web -- -g "case menu"`. When a test fails, the output gives the
+command that opens its trace.
+
 ## Import existing evidence
 
 If you already have a local packet folder, ingest it into the case workspace:
