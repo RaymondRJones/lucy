@@ -1,16 +1,12 @@
 import type {
   CaseSummary,
   ChecklistResponse,
-  CountryGuidance,
-  ExplanationContent,
   FormFillPreview,
   FormImportResponse,
   FormIngestionState,
   FormPdfGenerateResponse,
   FormQuestionnaire,
-  FilingValidationResponse,
   G1450GeneratePayload,
-  G1450GenerateResponse,
   G1450PaymentOptions,
   G1650BankDetails,
   I485CaseDataImportResponse,
@@ -19,7 +15,6 @@ import type {
   I485PdfGenerateResponse,
   I485PdfImportResponse,
   I485Questionnaire,
-  IntakeState,
   PacketAssemblyResponse,
   PrescreenQuestionnaire,
   PrescreenState,
@@ -130,20 +125,6 @@ export function getCase(caseId: string) {
   return apiFetch<CaseSummary>(`/api/v1/cases/${caseId}`);
 }
 
-export function saveIntake(caseId: string, payload: Record<string, unknown>) {
-  return apiFetch<IntakeState>(`/api/v1/cases/${caseId}/intake/step`, {
-    method: "POST",
-    body: JSON.stringify({
-      step_key: "baseline",
-      payload,
-    }),
-  });
-}
-
-export function getIntake(caseId: string) {
-  return apiFetch<IntakeState>(`/api/v1/cases/${caseId}/intake`);
-}
-
 export function getPrescreenQuestionnaire() {
   return apiFetch<PrescreenQuestionnaire>("/api/v1/content/prescreen");
 }
@@ -157,15 +138,6 @@ export function savePrescreenAnswers(caseId: string, answers: Record<string, unk
     method: "POST",
     body: JSON.stringify({ answers }),
   });
-}
-
-export function submitIntake(caseId: string) {
-  return apiFetch<{ facts: Record<string, unknown>; generated_items: number; status: string }>(
-    `/api/v1/cases/${caseId}/intake/submit`,
-    {
-      method: "POST",
-    },
-  );
 }
 
 export function generateChecklist(caseId: string) {
@@ -228,6 +200,7 @@ export function confirmUpload(
     has_translation: boolean;
     extracted_fields?: Record<string, unknown>;
     extraction_confidence?: number;
+    replace_existing?: boolean;
   },
 ) {
   return apiFetch<UploadRecord>(`/api/v1/uploads/${uploadId}/confirm`, {
@@ -256,30 +229,8 @@ export function getQa(caseId: string) {
   return apiFetch<QaResults>(`/api/v1/cases/${caseId}/qa`);
 }
 
-export function runFilingValidation(caseId: string, formCodes?: string[]) {
-  return apiFetch<FilingValidationResponse>(`/api/v1/cases/${caseId}/filing-validation`, {
-    method: "POST",
-    body: JSON.stringify(formCodes?.length ? { form_codes: formCodes } : {}),
-  });
-}
-
 export function getG1450PaymentOptions(caseId: string) {
   return apiFetch<G1450PaymentOptions>(`/api/v1/cases/${caseId}/g1450/payment-options`);
-}
-
-export function generateG1450PaymentForms(caseId: string, payload: G1450GeneratePayload) {
-  return apiFetch<G1450GenerateResponse>(`/api/v1/cases/${caseId}/g1450/generate`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function getCountryGuidance(countryCode: string) {
-  return apiFetch<CountryGuidance>(`/api/v1/content/countries/${countryCode}`);
-}
-
-export function getExplanations() {
-  return apiFetch<ExplanationContent>("/api/v1/content/explanations");
 }
 
 export function getUscisRequirements() {
@@ -292,6 +243,18 @@ export function getI485Questionnaire() {
 
 export function getI485IngestionState(caseId: string) {
   return apiFetch<I485IngestionState>(`/api/v1/cases/${caseId}/i485-ingestion`);
+}
+
+export function deleteCase(caseId: string) {
+  return apiFetch<{ kept_files: string[] }>(`/api/v1/cases/${caseId}`, {
+    method: "DELETE",
+  });
+}
+
+export function deletePaymentFiles(caseId: string) {
+  return apiFetch<{ deleted_count: number; kept_files: string[] }>(`/api/v1/cases/${caseId}/payment-files`, {
+    method: "DELETE",
+  });
 }
 
 export function saveI485Page(

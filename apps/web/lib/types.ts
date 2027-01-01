@@ -8,8 +8,6 @@ export type ChecklistWorkflowStatus =
   | "complete"
   | "not_applicable";
 
-export type ChecklistDocumentStatus = "missing" | "requested" | "uploaded" | "confirmed";
-
 export const CHECKLIST_STATUS_OPTIONS: Array<{
   value: ChecklistWorkflowStatus;
   label: string;
@@ -62,13 +60,6 @@ export type MarriageSummary = {
   first_marriage_for_both: boolean | null;
   has_children: boolean | null;
   household_size: number | null;
-};
-
-export type IntakeState = {
-  case_id: string;
-  steps: { step_key: string; payload: Record<string, unknown>; updated_at: string }[];
-  merged: Record<string, unknown>;
-  missing_fields: string[];
 };
 
 export type PrescreenQuestion = {
@@ -223,30 +214,6 @@ export type QaResults = {
   case_id: string;
   summary: QaSummary;
   issues: QaIssue[];
-};
-
-export type CountryGuidance = {
-  country_code: string;
-  country_name: string;
-  overview: string;
-  translation_note: string;
-  availability_note: string;
-  documents: {
-    code: string;
-    label: string;
-    common_name: string;
-    category: string;
-    translation_required: boolean;
-    tips: string[];
-  }[];
-  sources: { label: string; url: string | null }[];
-};
-
-export type ExplanationContent = {
-  issue_severity_help: Record<string, string>;
-  readiness_labels: Record<string, string>;
-  disclaimers: string[];
-  escalation_triggers: string[];
 };
 
 export type UscisRequirement = {
@@ -575,52 +542,6 @@ export type PacketAssemblyResponse = {
   mailing_recommendation: PacketMailingRecommendation | null;
 };
 
-export type FilingValidationIssue = {
-  form_code: string;
-  severity: string;
-  code: string;
-  title: string;
-  description: string;
-  source: string;
-  field_key?: string | null;
-  question_id?: string | null;
-  pdf_ref?: string | null;
-  pdf_fields: string[];
-  expected: unknown;
-  actual: unknown;
-};
-
-export type FilingValidationFormResult = {
-  form_code: string;
-  label: string;
-  status: string;
-  issue_counts: Record<string, number>;
-  field_count: number;
-  required_field_count: number;
-  missing_required_count: number;
-  template_field_count: number;
-  template_path?: string | null;
-  source: Record<string, unknown>;
-  metadata: Record<string, unknown>;
-  issues: FilingValidationIssue[];
-};
-
-export type FilingValidationResponse = {
-  case_id: string;
-  generated_at: string;
-  validation_scope: string[];
-  summary: {
-    status: string;
-    issue_counts: Record<string, number>;
-    form_count: number;
-    forms_passed: number;
-    blocking_forms: string[];
-  };
-  assumptions: Record<string, unknown>;
-  forms: FilingValidationFormResult[];
-  roadmap: Record<string, unknown>[];
-};
-
 export type G1450PaymentOption = {
   checklist_code: string;
   form_code: string;
@@ -669,21 +590,6 @@ export type G1450GeneratePayload = {
   daytime_phone_number: string;
   email: string;
   selected_checklist_codes: string[];
-};
-
-export type G1450GenerateResponse = {
-  case_id: string;
-  generated: {
-    checklist_code: string | null;
-    form_code: string | null;
-    filing_category: string | null;
-    authorized_amount: string;
-    generated_pdf: string;
-    download_url: string;
-  }[];
-  skipped: Record<string, unknown>[];
-  total_authorized_amount: string;
-  payment_note: string;
 };
 
 export type IntakeFormValues = {
