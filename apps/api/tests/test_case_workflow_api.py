@@ -627,3 +627,16 @@ def test_a_usable_i485_upload_settles_answers_missing_in_lucy(session):
 
     _add_form_upload(session, case, "form_i485", "signed.pdf", _pdf_bytes())
     assert "i485_missing_required_answers" not in {issue.code for issue in run_qa(session, case.id)[0]}
+
+
+def test_upload_filename_from_the_client_cannot_leave_the_upload_folder_or_be_too_long(client: TestClient):
+    case_id = _case(client)
+
+    for name in ("../../outside.pdf", "C:\\Windows\\outside.pdf", f"{'long name ' * 25}.pdf"):
+        upload_id, response = _send(client, case_id, "photos_together", _pdf_bytes(), name)
+
+        assert response.status_code == 200
+        stored = settings.upload_dir / response.json()["stored_filename"]
+        assert stored.resolve().parent == settings.upload_dir.resolve()
+        assert stored.name.startswith(upload_id)
+        assert stored.is_file()

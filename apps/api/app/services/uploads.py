@@ -13,6 +13,8 @@ from app.models.entities import UploadedDocument, UploadStatus, utcnow
 from app.schemas.common import UploadConfirmRequest, UploadRequestCreate
 from app.services.audit import log_action
 
+# File systems allow 255 characters, and the upload ID takes some of them.
+MAX_STORED_NAME_LENGTH = 120
 LANGUAGES_NOT_NEEDING_TRANSLATION = {"english", "en", "unknown"}
 
 
@@ -37,7 +39,8 @@ def remove_files(paths: list[Path]) -> list[str]:
 
 
 def _safe_filename(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "-", name)
+    # Keeps the end of a long name, which holds the extension.
+    return re.sub(r"[^A-Za-z0-9._-]", "-", name)[-MAX_STORED_NAME_LENGTH:]
 
 
 def _requires_translation(document_language: str) -> bool:
