@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import router
 from app.core.config import settings
@@ -33,6 +35,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's default reply repeats the submitted values, which can include card and bank numbers.
+    return JSONResponse(
+        status_code=422,
+        content={"detail": [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]},
+    )
+
 
 app.include_router(router, prefix=settings.api_prefix)
 

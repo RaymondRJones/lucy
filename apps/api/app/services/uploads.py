@@ -13,6 +13,8 @@ from app.models.entities import UploadedDocument, UploadStatus, utcnow
 from app.schemas.common import UploadConfirmRequest, UploadRequestCreate
 from app.services.audit import log_action
 
+# Windows limits a whole path to 260 characters by default.
+MAX_STORED_NAME_LENGTH = 100
 LANGUAGES_NOT_NEEDING_TRANSLATION = {"english", "en", "unknown"}
 
 
@@ -37,7 +39,11 @@ def remove_files(paths: list[Path]) -> list[str]:
 
 
 def _safe_filename(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "-", name)
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", name)
+    if len(name) <= MAX_STORED_NAME_LENGTH:
+        return name
+    extension = Path(name).suffix[:10]
+    return name[: MAX_STORED_NAME_LENGTH - len(extension)] + extension
 
 
 def _requires_translation(document_language: str) -> bool:

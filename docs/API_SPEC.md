@@ -5,6 +5,10 @@
 - Local API: `http://localhost:8000`
 - Prefix: `/api/v1`
 
+## Validation errors
+
+- a request that does not match the schema returns 422 with `detail` entries of `type`, `loc`, and `msg` only; submitted values are left out because they can include card and bank numbers
+
 ## Core routes
 
 ### Case management
@@ -16,7 +20,7 @@
 - `PATCH /cases/{case_id}`
   - update case-level metadata
 - `DELETE /cases/{case_id}`
-  - permanently delete the case's records, uploaded files, and generated PDFs, and return `kept_files` for any file that could not be deleted
+  - permanently delete the case's records (also erased from the SQLite file), uploaded files, and generated PDFs, and return `kept_files` for any file that could not be deleted
 - `DELETE /cases/{case_id}/payment-files`
   - delete generated Form G-1450 and G-1650 PDFs and any packet that contains a payment form, and return `deleted_count` and `kept_files`; an uploaded payment PDF is kept
 - `POST /cases/{case_id}/invite`
@@ -123,7 +127,7 @@
 - `POST /cases/{case_id}/uploads/request`
   - create upload metadata and return a local upload URL
 - `POST /uploads/{upload_id}/binary`
-  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file
+  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file, and a PDF over 1,000 pages or an image over 110 megapixels also returns 400. Long filenames are shortened in `stored_filename`
 - `POST /uploads/{upload_id}/confirm`
   - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files
   - confirming or deleting an upload refreshes an existing checklist and review

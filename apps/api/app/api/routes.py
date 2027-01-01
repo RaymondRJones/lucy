@@ -104,7 +104,7 @@ from app.services import uploads as uploads_service
 from app.services.audit import log_action
 from app.services.case_removal import delete_case, delete_payment_files
 from app.services.checklist import generate_checklist, get_checklist
-from app.services.evidence_images import detect_upload_type
+from app.services.evidence_images import UploadLimitError, detect_upload_type
 from app.services.filing_validation import get_filing_validation_capabilities, validate_case_filings
 from app.services.form_ingestion import (
     build_form_fill_preview,
@@ -435,7 +435,7 @@ def request_upload(
 
 
 @router.post("/uploads/{upload_id}/binary", response_model=UploadedDocumentRead)
-async def upload_binary(
+def upload_binary(
     upload_id: UUID,
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
@@ -450,8 +450,11 @@ async def upload_binary(
             detail=f"File exceeds the {settings.max_upload_size_mb} MB upload limit.",
         )
 
-    content = await file.read()
-    content_type = detect_upload_type(content)
+    content = file.file.read()
+    try:
+        content_type = detect_upload_type(content)
+    except UploadLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if content_type is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

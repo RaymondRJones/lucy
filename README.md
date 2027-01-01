@@ -114,6 +114,15 @@ be able to view or edit local case data in `storage/app.db` and uploaded/generat
 Card and bank details are written only into the packet PDF. After printing, use **Delete payment files** on the packet
 page. To remove a whole case, including its uploads and generated PDFs, open the case menu and choose **Delete this case**.
 
+Deleting a case also erases its records from the database file. Earlier versions of Lucy left deleted records readable
+inside `storage/app.db`. To erase those leftovers, stop Lucy and run this once. It keeps your saved cases:
+
+```bash
+node scripts/python.mjs -m app.cli.clean_database
+```
+
+It does not change backups or other copies of `storage/`.
+
 ## Import existing evidence
 
 If you already have a local packet folder, ingest it into the case workspace:
