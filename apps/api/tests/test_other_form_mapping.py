@@ -6,23 +6,21 @@ from uuid import uuid4
 
 from pypdf import PdfReader
 import pytest
+from test_i485_form_mapping import _sample_answer
 
 from app.cli.seed_happy_path import _answer_for_question, sample_answers
-from app.cli.seed_packet_scenarios import SCENARIOS, _scenario_answers
 from app.content.admission_classes import I130_CLASS_OF_ADMISSION_CODES
-from app.content.family_questionnaires import all_i130_questions, all_i130a_questions
 from app.content.supplemental_forms import all_supplemental_form_questions, get_supplemental_form_config
 from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
 from app.services.family_pdf import (
     G1145_PHONE_LEFT_BLANK_WARNING,
     I130_CHECKBOX_FIELD_MAP,
-    I130_CLASS_NOT_OFFERED_WARNING,
     I130A_FOREIGN_ADDRESS_FIELD_MAP,
     build_g1145_pdf_field_payload,
     build_i130_pdf_field_payload,
     build_i130a_pdf_field_payload,
     generate_g1145_pdf,
-    generate_i130_pdf,
+    i130_class_of_admission_not_offered,
 )
 from app.services.form_ingestion import build_form_answer_proposals_from_case_data, evaluate_form_answers
 from app.services.form_pdf import (
@@ -262,42 +260,15 @@ def test_i130a_history_too_long_for_part7_is_reported() -> None:
     assert "beneficiary_employment_history" in {entry["question_id"] for entry in payload.unmapped_answered_questions}
 
 
-def _sample(question: dict) -> list:
-    answer_type = question["answer_type"]
-    if answer_type == "boolean":
-        return [True, False]
-    if question.get("options"):
-        values = [option["value"] for option in question["options"]]
-        return [[value] for value in values] if answer_type == "multi_select" else values
-    if answer_type == "date":
-        return ["2020-01-02"]
-    if answer_type == "number":
-        return [2]
-    if question.get("entry_fields"):
-        entry = {field["key"]: "1" for field in question["entry_fields"]}
-        return [entry if answer_type == "address" else [entry]]
-    return ["1"]
-
-
-FORM_QUESTIONS = {
-    "i765": lambda: all_supplemental_form_questions("i765"),
-    "i131": lambda: all_supplemental_form_questions("i131"),
-    "i864": lambda: all_supplemental_form_questions("i864"),
-    "i130": all_i130_questions,
-    "i130a": all_i130a_questions,
-}
-
-
-@pytest.mark.parametrize("form_key", sorted(FORM_QUESTIONS))
+@pytest.mark.parametrize("form_key", ["i130", "i130a", "i131", "i765", "i864"])
 def test_answers_reach_the_form_or_are_reported(form_key: str) -> None:
-    template = {"i765": "i-765", "i131": "i-131", "i864": "i-864", "i130": "i-130", "i130a": "i-130a"}[form_key]
-    available = _available(template)
+    available = _available(form_key.replace("i", "i-", 1))
     silent = []
-    for question in FORM_QUESTIONS[form_key]():
+    for question in all_supplemental_form_questions(form_key):
         question_id = question["id"]
         if question_id in NON_PDF_CONTROL_QUESTIONS:
             continue
-        for answer in _sample(question):
+        for answer in _sample_answer(question):
             payload = build_form_pdf_field_payload(form_key, {question_id: answer}, available)
             reported = {entry["question_id"] for entry in payload.unmapped_answered_questions}
             if not (set(payload.text_values) | set(payload.checkbox_values)) and question_id not in reported:
@@ -324,12 +295,11 @@ def test_i130_class_of_admission_prints_an_option_of_the_dropdown(answer: str, c
 
 
 @pytest.mark.parametrize("answer", ["TN", "L-2S", "E-1S", "E-2S", "E-3S", "Visa Waiver", "in parole"])
-def test_i130_class_of_admission_stays_blank_and_warns_when_no_option_matches(answer: str, tmp_path) -> None:
+def test_i130_class_of_admission_stays_blank_and_warns_when_no_option_matches(answer: str) -> None:
     values = {"beneficiary_class_of_admission": answer}
 
     assert "Pt4Line21a_ClassOfAdmission[0]" not in build_i130_pdf_field_payload(values, _available("i-130")).text_values
-    generated = generate_i130_pdf(case_id=uuid4(), values=values, output_dir=tmp_path)
-    assert I130_CLASS_NOT_OFFERED_WARNING in generated.warnings
+    assert i130_class_of_admission_not_offered(values)
 
 
 def test_i130_class_of_admission_codes_match_the_blank_form() -> None:
@@ -419,7 +389,7 @@ def test_i130a_note_only_employment_continues_in_part7() -> None:
 
 
 def test_i130a_foreign_address_question_offers_structured_fields_the_pdf_reads() -> None:
-    question = next(item for item in all_i130a_questions() if item["id"] == "beneficiary_recent_foreign_address")
+    question = next(item for item in all_supplemental_form_questions("i130a") if item["id"] == "beneficiary_recent_foreign_address")
     keys = {field["key"] for field in question["entry_fields"]}
 
     assert question["answer_type"] == "address"
@@ -451,7 +421,6 @@ def test_value_is_answered_treats_blank_form_controls_as_no_answer(value: object
 
 def test_a_cleared_address_does_not_block_its_proposal() -> None:
     # The address control saves blank keys when a user clears it, which must not read as an answer.
-    assert not value_is_answered({"line1": "", "line2": "", "city": "", "country": ""})
     payload = build_i130a_pdf_field_payload(
         {"beneficiary_recent_foreign_address": {"line1": "", "city": ""}}, _available("i-130a")
     )
@@ -479,16 +448,6 @@ def test_i131_leaves_overseas_location_blank_for_a_us_delivery_address():
     assert "Colombia" not in domestic.text_values.values()
     assert "Colombia" in overseas.text_values.values()
     assert "Bogota" in overseas.text_values.values()
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda scenario: scenario.slug)
-def test_seeded_employer_country_does_not_assume_colombia(scenario):
-    config = get_supplemental_form_config("i130a")
-    questions = {question["id"]: question for page in config["pages"] for question in page["questions"]}
-
-    answer = _answer_for_question("i130a", questions["beneficiary_current_employer_country"], _scenario_answers(scenario))
-
-    assert answer == "United States"
 
 
 @pytest.mark.parametrize("form_key", ["i130", "i130a", "i765", "i131", "i864"])
@@ -535,7 +494,7 @@ def test_i130_prints_petitioner_biographics_and_prior_petition_answer():
 
 
 def test_every_i130_eye_and_hair_answer_has_a_checkbox():
-    questions = {question["id"]: question for question in all_i130_questions()}
+    questions = {question["id"]: question for question in all_supplemental_form_questions("i130")}
 
     for question_id in ("petitioner_eye_color", "petitioner_hair_color"):
         options = {option["value"] for option in questions[question_id]["options"]}

@@ -3,10 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import UUID
 
+from case_helpers import make_session
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 import pytest
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.content.uscis_requirements import USCIS_REQUIREMENT_BY_CHECKLIST_CODE
 from app.core.config import settings
@@ -16,12 +17,6 @@ from app.services.i485 import PAGE_BY_QUESTION_ID, get_i485_state, save_i485_pag
 from app.services.ingestion import InferredDocument, ingest_evidence_directory, scan_document
 from app.services.intake import get_merged_case_intake, upsert_intake_step
 from app.services.prescreen import save_prescreen_answers
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
 
 
 def make_inferred_document(

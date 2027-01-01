@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.content.admission_classes import CLASS_OF_ADMISSION_OPTIONS, I94_INFO_SOURCE
@@ -355,14 +356,6 @@ I485_HELP_OVERRIDES: dict[str, tuple[str, str]] = {
         "Use this box to explain any yes answer in the criminal-history section and to track court disposition records.",
         "For each yes answer, keep the explanation tied to the exact incident: what happened, when and where it happened, the charge or citation, the final outcome, and what official records are available. Treat this area as a professional-review trigger when facts are not simple.",
     ),
-    "weapons_training_or_violence": (
-        "Answer yes if the applicant had weapons or military-type training or participated in listed violent activity.",
-        "USCIS guidance notes that some countries require military training. Required service can still make the truthful answer yes, with an explanation in Part 14.",
-    ),
-    "military_police_armed_group": (
-        "Answer whether the applicant served in military, police, armed groups, or weapon-using groups.",
-        "USCIS instructions group this with security questions that need careful reading and explanation when the answer is yes, especially where service was compulsory.",
-    ),
     "public_charge_exempt_category": (
         "For family-based I-130 adjustment, most applicants are subject to public charge and should not select an exemption.",
         "USCIS instructions explain this asks whether the category is exempt, not whether the applicant is likely to become a public charge. Family, employment, and diversity categories are generally subject to the public charge questions.",
@@ -403,10 +396,6 @@ I485_HELP_OVERRIDES: dict[str, tuple[str, str]] = {
         "Answer whether the applicant had unlawful presence after April 1, 1997, including visa overstay.",
         "USCIS instructions explain that overstay generally begins the day after the I-94 authorized-stay date. If currently overstaying, details may run to present and should be reviewed carefully.",
     ),
-    "illegal_reentry_after_unlawful_presence_or_removal": (
-        "Answer whether the applicant left after unlawful presence or removal and then reentered or tried to reenter without admission.",
-        "USCIS instructions distinguish this from ordinary unlawful presence. This question is about a later attempted or actual entry without inspection after specific prior immigration problems.",
-    ),
     "beneficiary_phone": (
         "Provide a reliable phone number for the applicant.",
         "USCIS guidance notes that if daytime and mobile are the same, users often repeat it or leave one blank where allowed. If the applicant has no U.S. number, a petitioner's number may be used for contact.",
@@ -430,36 +419,11 @@ I485_HELP_OVERRIDES: dict[str, tuple[str, str]] = {
 }
 
 
-QUESTION_LABEL_STARTERS = (
-    "is ",
-    "are ",
-    "was ",
-    "were ",
-    "do ",
-    "does ",
-    "did ",
-    "has ",
-    "have ",
-    "had ",
-    "can ",
-    "will ",
-    "would ",
-    "should ",
-)
-
-
 def _lower_first(text: str) -> str:
     stripped = text.strip()
-    if not stripped:
-        return stripped
     if not stripped[1:2].islower():  # An acronym, such as USCIS or U.S.
         return stripped
     return f"{stripped[:1].lower()}{stripped[1:]}"
-
-
-def _is_question_label(label: str) -> bool:
-    normalized = label.strip().lower()
-    return label.strip().endswith("?") or normalized.startswith(QUESTION_LABEL_STARTERS)
 
 
 def _clean_field_label(label: str, prefixes: tuple[str, ...] = ()) -> str:
@@ -472,8 +436,9 @@ def _clean_field_label(label: str, prefixes: tuple[str, ...] = ()) -> str:
     return _lower_first(cleaned)
 
 
-def _person_question_prompt(label: str, subject: str, prefixes: tuple[str, ...] = ()) -> str:
-    if _is_question_label(label):
+def person_question_prompt(label: str, subject: str, prefixes: tuple[str, ...] = ()) -> str:
+    """Returns a one-sentence prompt for a question about one person."""
+    if label.strip().endswith("?"):
         return f"Answer this for the {subject}: {_lower_first(label)}"
     return f"This asks for the {subject}'s {_clean_field_label(label, prefixes)}."
 
@@ -484,7 +449,6 @@ def _default_i485_help(
     answer_type: str,
     *,
     required: bool,
-    pdf_ref: str,
     risk_code: str | None,
 ) -> tuple[str, str]:
     applicant_note = "Answer for the green card applicant, not the U.S. citizen petitioner, unless the question specifically asks about the spouse or petitioner."
@@ -492,12 +456,12 @@ def _default_i485_help(
 
     if question_id.startswith("parent"):
         return (
-            _person_question_prompt(label, "applicant's biological or adoptive parent", ("parent 1 ", "parent 2 ")),
+            person_question_prompt(label, "applicant's biological or adoptive parent", ("parent 1 ", "parent 2 ")),
             "USCIS instructions say the parent section is about the applicant's parents, not step-parents, and either parent can be listed first. If a birth date is truly unknown, avoid guessing and flag it for review.",
         )
     if question_id.startswith("petitioner_") or question_id == "spouse_us_military":
         return (
-            _person_question_prompt(
+            person_question_prompt(
                 label,
                 "current spouse",
                 ("current spouse ",),
@@ -514,29 +478,18 @@ def _default_i485_help(
             "This asks for the date the applicant and current spouse legally married.",
             f"For a marriage-based case, {required_note.lower()} Keep the marriage date consistent across the I-130, I-485, civil marriage record, and supporting evidence.",
         )
-    if question_id.startswith("children_"):
-        return (
-            "This asks for the child details required for every child who fits the form's definition.",
-            "USCIS instructions explain that all living children anywhere in the world can matter, including adult children and current stepchildren. Use Part 14 if the form runs out of room.",
-        )
     if question_id.startswith("beneficiary_current_address") or question_id in {
         "beneficiary_current_city",
         "beneficiary_current_state",
         "beneficiary_current_zip",
-        "beneficiary_current_address_line2",
     }:
         return (
             "Use the applicant's current U.S. physical residence information.",
             "USCIS distinguishes the place where the applicant actually lives from any separate mailing address. Keep addresses consistent across forms unless there is a clear reason they differ.",
         )
-    if question_id.startswith("beneficiary_current_employer") or question_id.startswith("beneficiary_current_occupation"):
-        return (
-            "Describe the applicant's current or most recent work, school, unemployment, retirement, or support status.",
-            "USCIS instructions say the employment and education section must cover the last five years. If the applicant is unemployed or retired, capture how they were financially supported.",
-        )
     if question_id.startswith("beneficiary_"):
         return (
-            _person_question_prompt(label, "green card applicant", ("applicant ",)),
+            person_question_prompt(label, "green card applicant", ("applicant ",)),
             f"{applicant_note} {required_note} Match names, dates, documents, contact details, and status facts to the records used in the packet.",
         )
     if risk_code:
@@ -555,21 +508,6 @@ def _default_i485_help(
     )
 
 
-def _part_guidance_for_pdf_ref(pdf_ref: str) -> str | None:
-    for part_number in range(14, 0, -1):
-        part_key = f"Part {part_number}"
-        if part_key in pdf_ref:
-            return I485_PART_GUIDANCE[part_key]
-    return None
-
-
-def _with_part_guidance(deep_explanation: str, pdf_ref: str) -> str:
-    part_guidance = _part_guidance_for_pdf_ref(pdf_ref)
-    if not part_guidance or part_guidance in deep_explanation:
-        return deep_explanation
-    return f"{part_guidance} {deep_explanation}"
-
-
 def build_i485_help(
     question_id: str,
     label: str,
@@ -586,13 +524,13 @@ def build_i485_help(
             label,
             answer_type,
             required=required,
-            pdf_ref=pdf_ref,
             risk_code=risk_code,
         ),
     )
+    part = re.match(r"Part \d+", pdf_ref).group()
     return {
         "plain_language": plain_language,
-        "deep_explanation": _with_part_guidance(deep_explanation, pdf_ref),
+        "deep_explanation": f"{I485_PART_GUIDANCE[part]} {deep_explanation}",
         "teaching_source": {**I485_TOOLTIP_SOURCE, "pdf_ref": pdf_ref},
     }
 
@@ -644,8 +582,6 @@ def q(
         **explanation,
     }
 
-
-YES_NO = [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}]
 
 US_STATE_OPTIONS = [
     {"value": "AL", "label": "Alabama"},
@@ -712,7 +648,7 @@ US_STATE_OPTIONS = [
     {"value": "VI", "label": "U.S. Virgin Islands"},
 ]
 
-ADDRESS_HISTORY_FIELDS: list[dict[str, Any]] = [
+SPOUSE_ADDRESS_FIELDS: list[dict[str, Any]] = [
     {"key": "line1", "label": "Street number and name", "type": "text", "required": True},
     {"key": "line2", "label": "Apt, suite, or floor", "type": "text", "required": False},
     {"key": "city", "label": "City or town", "type": "text", "required": True},
@@ -721,6 +657,10 @@ ADDRESS_HISTORY_FIELDS: list[dict[str, Any]] = [
     {"key": "zip", "label": "ZIP code", "type": "text", "required": False},
     {"key": "postal_code", "label": "Postal code", "type": "text", "required": False},
     {"key": "country", "label": "Country", "type": "country", "required": True},
+]
+
+ADDRESS_HISTORY_FIELDS: list[dict[str, Any]] = [
+    *SPOUSE_ADDRESS_FIELDS,
     {"key": "from", "label": "From", "type": "date", "required": True},
     {"key": "to", "label": "To", "type": "date", "required": False},
 ]
@@ -734,15 +674,18 @@ MAILING_ADDRESS_FIELDS: list[dict[str, Any]] = [
     {"key": "zip", "label": "ZIP code", "type": "text", "required": True},
 ]
 
-SPOUSE_ADDRESS_FIELDS: list[dict[str, Any]] = [
-    {"key": "line1", "label": "Street number and name", "type": "text", "required": True},
+EMPLOYMENT_DETAIL_FIELDS: list[dict[str, Any]] = [
+    {"key": "line1", "label": "Street number and name", "type": "text", "required": False},
     {"key": "line2", "label": "Apt, suite, or floor", "type": "text", "required": False},
-    {"key": "city", "label": "City or town", "type": "text", "required": True},
+    {"key": "city", "label": "City or town", "type": "text", "required": False},
     {"key": "state", "label": "State", "type": "select", "required": False, "options": US_STATE_OPTIONS},
     {"key": "province", "label": "Province", "type": "text", "required": False},
     {"key": "zip", "label": "ZIP code", "type": "text", "required": False},
     {"key": "postal_code", "label": "Postal code", "type": "text", "required": False},
-    {"key": "country", "label": "Country", "type": "country", "required": True},
+    {"key": "country", "label": "Country", "type": "country", "required": False},
+    {"key": "from", "label": "From", "type": "date", "required": True},
+    {"key": "to", "label": "To", "type": "date", "required": False},
+    {"key": "financial_support", "label": "Financial support source if unemployed or retired", "type": "text", "required": False},
 ]
 
 EMPLOYMENT_HISTORY_FIELDS: list[dict[str, Any]] = [
@@ -761,17 +704,7 @@ EMPLOYMENT_HISTORY_FIELDS: list[dict[str, Any]] = [
     },
     {"key": "name", "label": "Employer, company, or school name", "type": "text", "required": False},
     {"key": "occupation", "label": "Occupation or status", "type": "text", "required": True},
-    {"key": "line1", "label": "Street number and name", "type": "text", "required": False},
-    {"key": "line2", "label": "Apt, suite, or floor", "type": "text", "required": False},
-    {"key": "city", "label": "City or town", "type": "text", "required": False},
-    {"key": "state", "label": "State", "type": "select", "required": False, "options": US_STATE_OPTIONS},
-    {"key": "province", "label": "Province", "type": "text", "required": False},
-    {"key": "zip", "label": "ZIP code", "type": "text", "required": False},
-    {"key": "postal_code", "label": "Postal code", "type": "text", "required": False},
-    {"key": "country", "label": "Country", "type": "country", "required": False},
-    {"key": "from", "label": "From", "type": "date", "required": True},
-    {"key": "to", "label": "To", "type": "date", "required": False},
-    {"key": "financial_support", "label": "Financial support source if unemployed or retired", "type": "text", "required": False},
+    *EMPLOYMENT_DETAIL_FIELDS,
     {"key": "outside_us", "label": "Outside the United States", "type": "boolean", "required": False},
     {"key": "notes", "label": "Review notes", "type": "textarea", "required": False},
 ]
@@ -853,17 +786,7 @@ MEANS_TESTED_BENEFIT_FIELDS: list[dict[str, Any]] = [
 FOREIGN_EMPLOYMENT_FIELDS: list[dict[str, Any]] = [
     {"key": "name", "label": "Employer, company, or school name", "type": "text", "required": True},
     {"key": "occupation", "label": "Occupation or status", "type": "text", "required": True},
-    {"key": "line1", "label": "Street number and name", "type": "text", "required": False},
-    {"key": "line2", "label": "Apt, suite, or floor", "type": "text", "required": False},
-    {"key": "city", "label": "City or town", "type": "text", "required": False},
-    {"key": "state", "label": "State", "type": "select", "required": False, "options": US_STATE_OPTIONS},
-    {"key": "province", "label": "Province", "type": "text", "required": False},
-    {"key": "zip", "label": "ZIP code", "type": "text", "required": False},
-    {"key": "postal_code", "label": "Postal code", "type": "text", "required": False},
-    {"key": "country", "label": "Country", "type": "country", "required": False},
-    {"key": "from", "label": "From", "type": "date", "required": True},
-    {"key": "to", "label": "To", "type": "date", "required": False},
-    {"key": "financial_support", "label": "Financial support source if unemployed or retired", "type": "text", "required": False},
+    *EMPLOYMENT_DETAIL_FIELDS,
     {"key": "notes", "label": "Review notes", "type": "textarea", "required": False},
 ]
 

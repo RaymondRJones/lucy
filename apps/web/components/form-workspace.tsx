@@ -198,7 +198,6 @@ export function QuestionCard({
   children,
   meta,
   source,
-  className,
 }: {
   label: ReactNode;
   required?: boolean;
@@ -209,7 +208,6 @@ export function QuestionCard({
   children: ReactNode;
   meta?: ReactNode;
   source?: ReactNode;
-  className?: string;
 }) {
   return (
     <div
@@ -220,7 +218,6 @@ export function QuestionCard({
           : flagged
             ? "my-3 rounded-lg border border-amber-300 p-4 shadow-[inset_3px_0_0_0_#d97706]"
             : "py-5",
-        className,
       )}
     >
       <div className="flex items-start justify-between gap-3">
@@ -250,17 +247,15 @@ export function QuestionCard({
   );
 }
 
-export function FieldLegend({ flag = true }: { flag?: boolean }) {
+export function FieldLegend() {
   return (
     <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
       <span>
         <span className="font-semibold text-clay">*</span> Required
       </span>
-      {flag ? (
-        <span className="inline-flex items-center gap-1">
-          <FlagIcon filled={false} /> Mark a question to come back to
-        </span>
-      ) : null}
+      <span className="inline-flex items-center gap-1">
+        <FlagIcon filled={false} /> Mark a question to come back to
+      </span>
       <span>
         <span aria-hidden="true" className="font-semibold text-pine">?</span> Help with a question
       </span>
@@ -276,7 +271,7 @@ function readinessText(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-export type PageNavItem = {
+type PageNavItem = {
   id: string;
   title: string;
   subtitle?: string;
@@ -401,45 +396,16 @@ export function PageNav({
   );
 }
 
-export function CaseBar({
-  caseId,
-  onSelect,
-  disabled,
-  stats,
-}: {
-  caseId: string;
-  onSelect: (caseSummary: CaseSummary) => void;
-  disabled?: boolean;
-  stats?: Array<{ label: string; value: ReactNode; tone?: "danger" | "warning" }>;
-}) {
+export function CaseBar({ onSelect, disabled }: { onSelect: (caseSummary: CaseSummary) => void; disabled?: boolean }) {
   return (
     <div
       className={cx(
         cardClass,
-        "grid gap-3 p-4 md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:items-end md:gap-6",
-        !caseId ? "border-amber-200 bg-amber-50" : "",
+        "grid gap-3 p-4 md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:items-end md:gap-6 border-amber-200 bg-amber-50",
       )}
     >
-      <CaseSelector selectedCaseId={caseId} onSelect={onSelect} disabled={disabled} label={caseId ? "Case" : "Choose a case to start"} />
-      {stats?.length ? (
-        <dl className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm md:justify-end md:pb-2">
-          {stats.map((stat) => (
-            <div key={stat.label} className="flex items-baseline gap-1.5">
-              <dd
-                className={cx(
-                  "order-1 font-semibold tabular-nums",
-                  stat.tone === "danger" ? "text-red-800" : stat.tone === "warning" ? "text-amber-800" : "text-ink",
-                )}
-              >
-                {stat.value}
-              </dd>
-              <dt className="order-2 text-muted">{stat.label}</dt>
-            </div>
-          ))}
-        </dl>
-      ) : !caseId ? (
-        <p className="text-sm leading-6 text-amber-950">Choose a saved case before answering. Answers save to that case.</p>
-      ) : null}
+      <CaseSelector selectedCaseId="" onSelect={onSelect} disabled={disabled} label="Choose a case to start" />
+      <p className="text-sm leading-6 text-amber-950">Choose a saved case before answering. Answers save to that case.</p>
     </div>
   );
 }

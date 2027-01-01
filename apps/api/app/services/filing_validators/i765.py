@@ -12,7 +12,6 @@ from app.models.entities import UploadedDocument
 from app.services.case_facts import value_is_answered
 from app.services.filing_validators.shared import (
     build_issue,
-    confirmed_uploads,
     form_result,
     inspect_template_fields,
     intake_with_form_gaps_filled,
@@ -21,6 +20,7 @@ from app.services.filing_validators.shared import (
 from app.services.form_ingestion import get_form_state
 from app.services.i485 import get_i485_state
 from app.services.intake import derive_case_facts
+from app.services.uploads import confirmed_uploads
 
 
 def _check_i765_filing_path(*, facts: dict[str, Any], issues: list[dict[str, Any]]) -> None:
@@ -73,17 +73,8 @@ def _check_i765_required_fields(
     return required_fields
 
 
-def _check_i765_address(*, issues: list[dict[str, Any]], merged: dict[str, Any]) -> bool:
-    has_structured_address = all(
-        value_is_answered(merged.get(key))
-        for key in (
-            "beneficiary_current_address_line1",
-            "beneficiary_current_city",
-            "beneficiary_current_state",
-            "beneficiary_current_zip",
-        )
-    )
-    if not has_structured_address and not value_is_answered(merged.get("beneficiary_current_address")):
+def _check_i765_address(*, issues: list[dict[str, Any]], merged: dict[str, Any]) -> None:
+    if not value_is_answered(merged.get("beneficiary_current_address")):
         issues.append(
             build_issue(
                 form_code="form_i765",
@@ -95,7 +86,6 @@ def _check_i765_address(*, issues: list[dict[str, Any]], merged: dict[str, Any])
                 field_key="beneficiary_current_address",
             )
         )
-    return has_structured_address
 
 
 def _check_i765_evidence_and_category(
@@ -159,8 +149,6 @@ def _check_i765_evidence_and_category(
 
 
 class I765FilingValidator:
-    form_code = "form_i765"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = intake_with_form_gaps_filled(session, case_id, "i765")
         facts = derive_case_facts(merged)
@@ -175,7 +163,7 @@ class I765FilingValidator:
 
         required_fields = _check_i765_required_fields(issues=issues, merged=merged)
 
-        has_structured_address = _check_i765_address(issues=issues, merged=merged)
+        _check_i765_address(issues=issues, merged=merged)
 
         _check_i765_evidence_and_category(
             case_id=case_id,
@@ -185,7 +173,7 @@ class I765FilingValidator:
         )
 
         answered_count = sum(1 for field_key in required_fields if value_is_answered(merged.get(field_key)))
-        if has_structured_address or value_is_answered(merged.get("beneficiary_current_address")):
+        if value_is_answered(merged.get("beneficiary_current_address")):
             answered_count += 1
         return form_result(
             form_code="form_i765",

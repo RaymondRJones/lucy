@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pdf_form_assertions import pdf_field_appearance_states, pdf_field_values
+from case_helpers import create_case, make_session
+from pdf_form_assertions import pdf_field_values
 from pydantic import ValidationError
 from pypdf import PdfReader
 import pytest
 from sqlmodel import select
-from test_packet_assembly import add_checklist_item, create_case, make_session
+from test_g1450 import PAYMENT_PAYLOAD
+from test_packet_assembly import add_checklist_item
 
 from app.content.fee_schedule import FEE_SCHEDULE_EDITION, G1450_FORM_FEES
 from app.content.packet_mailing import LOCKBOX_BY_LOCATION, mailing_recommendation_for_location
@@ -67,10 +69,6 @@ def test_g1650_keeps_applicant_and_account_holder_names_separate(tmp_path: Path)
     assert values[f"{BANK}.AccountNumber[0]"] == {SAMPLE_ACCOUNT}
     assert values[f"{BANK}.BankName[0]"] == {"Sample Community Bank"}
     assert values[f"{BANK}.AuthorizedPaymentAmt[0]"] == {"1440"}
-
-
-def test_g1650_leaves_signature_blank(tmp_path: Path):
-    values = pdf_field_values(_generate(tmp_path))
     assert values["SignatureOfApplicant[0]"] == {""}
 
 
@@ -82,7 +80,7 @@ def test_g1650_account_type_checks_the_box_with_the_printed_label(
     tmp_path: Path, account_type: str, field: str, state: str, printed_x: int
 ):
     path = _generate(tmp_path, account_type=account_type)
-    assert state in pdf_field_appearance_states(path)[field]
+    assert state in pdf_field_values(path, key="/AS")[field]
     assert round(_checkbox_x(path, field)) == printed_x
 
 
@@ -113,17 +111,8 @@ def test_g1650_rejects_cents_because_the_form_preprints_them(tmp_path: Path):
 
 
 def test_packet_request_rejects_two_payment_methods():
-    card = {
-        "cardholder_name": "Jordan Parker",
-        "credit_card_type": "Visa",
-        "credit_card_number": "4111111111111111",
-        "expiration_month": "01",
-        "expiration_year": "2090",
-        "security_code": "123",
-        "billing_address": {"street_1": "1 Main St", "city": "Oakland", "state": "CA", "postal_code": "94612"},
-    }
     with pytest.raises(ValidationError, match="not both"):
-        PacketAssemblyGenerateRequest(g1450_payment=card, g1650_payment=G1650BankDetailsWrite(**bank_payload()))
+        PacketAssemblyGenerateRequest(g1450_payment=PAYMENT_PAYLOAD, g1650_payment=G1650BankDetailsWrite(**bank_payload()))
 
 
 @pytest.mark.slow

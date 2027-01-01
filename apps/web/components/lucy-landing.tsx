@@ -4,13 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { PUBLIC_LINKS, PublicHeader } from "@/components/public-page";
 import { buttonClass, cardClass, cx, eyebrowClass } from "@/components/ui";
 import { clearSavedCaseId, getSavedCaseId } from "@/lib/case-storage";
-
-const NAV_LINKS = [
-  { href: "/how-it-works", label: "How it works" },
-  { href: "/legal-disclaimer", label: "Not legal advice" },
-];
 
 const HAPPY_PATH = [
   "A U.S. citizen spouse is the petitioner",
@@ -52,35 +48,20 @@ export function LucyLanding() {
 
   function startPacket() {
     clearSavedCaseId();
-    setSavedCaseId(null);
     router.push("/prescreen");
   }
 
   function resumePacket() {
-    router.push(savedCaseId ? `/prescreen?caseId=${encodeURIComponent(savedCaseId)}` : "/prescreen");
+    router.push("/prescreen");
   }
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
-      <header className="border-b border-line bg-white/80">
-        <nav aria-label="Main" className="mx-auto flex max-w-shell items-center gap-4 px-4 py-3 md:px-8">
-          <Link href="/" className="font-display text-2xl font-semibold leading-none">
-            Lucy
-          </Link>
-          <ul className="ml-auto hidden items-center gap-1 sm:flex">
-            {NAV_LINKS.map((link) => (
-              <li key={link.href}>
-                <Link href={link.href} className="rounded-lg px-3 py-2 text-sm font-semibold text-muted transition-colors hover:bg-paper hover:text-ink">
-                  {link.label}
-                </Link>
-              </li>
-            ))}
-          </ul>
-          <button type="button" onClick={resumePacket} className={buttonClass(savedCaseId ? "secondary" : "primary", "sm", "ml-auto sm:ml-2")}>
-            {savedCaseId ? "Open my case" : "Start a packet"}
-          </button>
-        </nav>
-      </header>
+      <PublicHeader>
+        <button type="button" onClick={resumePacket} className={buttonClass(savedCaseId ? "secondary" : "primary", "sm", "ml-auto sm:ml-2")}>
+          {savedCaseId ? "Open my case" : "Start a packet"}
+        </button>
+      </PublicHeader>
 
       <main id="main">
         <section className="mx-auto grid max-w-shell gap-10 px-4 pb-12 pt-10 md:px-8 md:pt-16 lg:grid-cols-[minmax(0,1fr)_26rem] lg:items-center lg:gap-16">
@@ -169,7 +150,7 @@ export function LucyLanding() {
         <div className="mx-auto flex max-w-shell flex-col gap-2 px-4 py-6 text-sm text-muted sm:flex-row sm:justify-between md:px-8">
           <p>Lucy organizes information. It does not give legal advice.</p>
           <nav aria-label="Footer" className="flex gap-4">
-            {NAV_LINKS.map((link) => (
+            {PUBLIC_LINKS.map((link) => (
               <Link key={link.href} href={link.href} className="font-semibold hover:text-ink">
                 {link.label}
               </Link>

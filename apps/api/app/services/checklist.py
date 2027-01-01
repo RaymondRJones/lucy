@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 from uuid import UUID
 
 from sqlmodel import Session, select
 
-from app.models.entities import (
-    CaseChecklistItem,
-    CaseRecord,
-    CaseStatus,
-    UploadedDocument,
-    utcnow,
-)
+from app.models.entities import CaseChecklistItem, CaseRecord, CaseStatus, utcnow
 from app.services.case_facts import value_is_answered
 from app.services.form_ingestion import get_form_state
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.rules.checklist import ChecklistRuleContext, ChecklistRuleEngine
 from app.services.upload_links import satisfied_checklist_codes_for_upload
+from app.services.uploads import confirmed_uploads
 
 
 def _case_facts(session: Session, case_id: UUID) -> dict[str, Any]:
@@ -30,19 +26,9 @@ def _case_facts(session: Session, case_id: UUID) -> dict[str, Any]:
 
 
 def _current_upload_counts(session: Session, case_id: UUID) -> dict[str, int]:
-    uploads = list(
-        session.exec(
-            select(UploadedDocument).where(
-                UploadedDocument.case_id == case_id,
-                UploadedDocument.upload_status == "confirmed",
-            )
-        )
+    return Counter(
+        code for upload in confirmed_uploads(session, case_id) for code in satisfied_checklist_codes_for_upload(upload)
     )
-    counts: dict[str, int] = {}
-    for upload in uploads:
-        for checklist_code in satisfied_checklist_codes_for_upload(upload):
-            counts[checklist_code] = counts.get(checklist_code, 0) + 1
-    return counts
 
 
 def refresh_checklist_if_present(session: Session, case_id: UUID) -> None:
@@ -73,24 +59,13 @@ def generate_checklist(session: Session, case_id: UUID) -> tuple[list[CaseCheckl
         existing_status_by_code={item.code: item.completion_status for item in existing_items},
     )
     decisions = ChecklistRuleEngine().evaluate(rule_context)
-    created_or_updated: list[CaseChecklistItem] = []
 
     for decision in decisions:
         template = decision.template
         item = existing_by_code.get(template.code)
         if not item:
-            item = CaseChecklistItem(
-                case_id=case_id,
-                code=template.code,
-                category=template.category,
-                label=template.label,
-                owner_role=template.owner_role,
-                description=template.description,
-                why_needed=template.why_needed,
-                what_to_save_now=template.what_to_save_now,
-            )
+            item = CaseChecklistItem(case_id=case_id, code=template.code)
             session.add(item)
-            session.flush()
 
         item.category = template.category
         item.label = template.label
@@ -104,31 +79,26 @@ def generate_checklist(session: Session, case_id: UUID) -> tuple[list[CaseCheckl
         item.item_metadata = decision.metadata
         item.completion_status = decision.completion_status
         item.updated_at = utcnow()
-        created_or_updated.append(item)
 
     case.status = CaseStatus.checklist_ready.value
     case.updated_at = utcnow()
     session.add(case)
     session.commit()
 
-    items = list(
+    return checklist_items(session, case_id), facts
+
+
+def checklist_items(session: Session, case_id: UUID) -> list[CaseChecklistItem]:
+    """Returns a case's checklist items in order."""
+    return list(
         session.exec(
             select(CaseChecklistItem)
             .where(CaseChecklistItem.case_id == case_id)
             .order_by(CaseChecklistItem.sort_order.asc())
         )
     )
-    return items, facts
 
 
 def get_checklist(session: Session, case_id: UUID) -> tuple[list[CaseChecklistItem], dict[str, Any]]:
-    """Returns a case's checklist in order."""
-    items = list(
-        session.exec(
-            select(CaseChecklistItem)
-            .where(CaseChecklistItem.case_id == case_id)
-            .order_by(CaseChecklistItem.sort_order.asc())
-        )
-    )
-    facts = _case_facts(session, case_id)
-    return items, facts
+    """Returns a case's checklist in order, with its facts."""
+    return checklist_items(session, case_id), _case_facts(session, case_id)

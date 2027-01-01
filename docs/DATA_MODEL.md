@@ -19,7 +19,7 @@
 
 ### `intake_responses`
 
-- versionable step payloads
+- one payload per step key; saving a step again replaces it
 - merged at runtime into one normalized intake state
 - stores expanded factual profile data such as identity, contact details, immigration identifiers,
   address history, employment notes, filing choices, evidence signals, and risk flags

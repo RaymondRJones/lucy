@@ -9,13 +9,12 @@ from typing import Any
 from uuid import UUID
 
 from pypdf import PdfWriter
-from pypdf.generic import NameObject
 from sqlmodel import Session
 
 from app.content.admission_classes import normalize_class_of_admission
 from app.content.supplemental_forms import all_supplemental_form_questions, get_supplemental_form_config
 from app.core.config import settings
-from app.services.case_facts import value_is_answered
+from app.services.case_facts import valid_positive_integer, value_is_answered
 from app.services.family_pdf import build_i130_pdf_field_payload, build_i130a_pdf_field_payload, without_zip_postal_aliases
 from app.services.form_ingestion import (
     build_form_answer_proposals_from_case_data,
@@ -40,6 +39,7 @@ from app.services.pdf_fields import (
     fill_continuation_slots,
     number_for_pdf,
     overlong_field_names,
+    pdf_writer_from_reader,
     read_blank_template,
     set_checkbox_values,
     set_text_values,
@@ -676,21 +676,8 @@ def _normalize_us_state_code(value: Any) -> str:
     return US_STATE_NAME_TO_CODE.get("".join(character for character in raw.lower() if character.isalpha()), "")
 
 
-def _as_pdf_positive_integer(value: Any) -> str:
-    if isinstance(value, bool):
-        return ""
-    if isinstance(value, int):
-        return str(value) if value > 0 else ""
-    if isinstance(value, str):
-        raw = value.strip()
-        return raw if raw.isdigit() and int(raw) > 0 else ""
-    return ""
-
-
 def _as_i765_immigration_status(value: Any) -> str:
     raw = str(value or "").strip()
-    if not raw:
-        return ""
     normalized = normalize_class_of_admission(raw)
     raw_lower = raw.lower().replace("-", "").replace(" ", "")
     if normalized == "B-2" or raw_lower in {"visitor", "b2", "b2visitor"}:
@@ -717,20 +704,16 @@ def _as_pdf_value(question_id: str, value: Any) -> str:
     if question_id == "beneficiary_class_of_admission":
         return normalize_class_of_admission(value)
     if question_id == "i131_expected_trip_length":
-        return _as_pdf_positive_integer(value)
+        return str(value).strip() if valid_positive_integer(value) else ""
     if question_id in STATE_QUESTION_IDS:
         return _normalize_us_state_code(value) or str(value).strip()
     number = number_for_pdf(question_id, value)
     if number is not None:
         return number
-    if question_id == "i765_eligibility_category" and value == "c9_pending_i485":
-        return "c"
     if question_id in DATE_QUESTION_IDS:
         return as_pdf_date(value)
     if isinstance(value, bool):
         return "Yes" if value else "No"
-    if isinstance(value, (int, float)):
-        return str(value)
     return str(value).strip()
 
 
@@ -754,10 +737,8 @@ def _add_form_map_fields(
     *,
     answers: dict[str, Any],
     checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
-    mapped_questions: list[dict[str, Any]],
+    mapped: dict[str, list[str]],
     normalized_form_key: str,
-    question_by_id: dict[str, dict[str, Any]],
     text_values: dict[str, str],
 ) -> None:
     for question_id, field_names in TEXT_FIELD_MAP.get(normalized_form_key, {}).items():
@@ -789,14 +770,7 @@ def _add_form_map_fields(
                 continue
             for field_name in field_names:
                 text_values[field_name] = pdf_value
-        mapped_question_ids.add(question_id)
-        mapped_questions.append(
-            {
-                "question_id": question_id,
-                "label": question_by_id.get(question_id, {}).get("label", question_id),
-                "pdf_fields": list(field_names),
-            }
-        )
+        mapped[question_id] = list(field_names)
 
     for question_id, choices in CHECKBOX_FIELD_MAP.get(normalized_form_key, {}).items():
         value = answers.get(question_id)
@@ -807,14 +781,7 @@ def _add_form_map_fields(
             continue
         field_name, appearance = selected
         checkbox_values[field_name] = appearance
-        mapped_question_ids.add(question_id)
-        mapped_questions.append(
-            {
-                "question_id": question_id,
-                "label": question_by_id.get(question_id, {}).get("label", question_id),
-                "pdf_fields": [field_name],
-            }
-        )
+        mapped[question_id] = [field_name]
 
     for question_id, unit_fields in UNIT_FIELD_MAP.get(normalized_form_key, {}).items():
         value = answers.get(question_id)
@@ -832,14 +799,7 @@ def _add_form_map_fields(
         )
         selected_fields = sorted((set(text_values) | set(checkbox_values)) - before)
         if selected_fields:
-            mapped_question_ids.add(question_id)
-            mapped_questions.append(
-                {
-                    "question_id": question_id,
-                    "label": question_by_id.get(question_id, {}).get("label", question_id),
-                    "pdf_fields": selected_fields,
-                }
-            )
+            mapped[question_id] = selected_fields
 
 
 def _unmapped_form_questions(
@@ -848,13 +808,13 @@ def _unmapped_form_questions(
     mapped_question_ids: set[str],
     normalized_form_key: str,
     question_by_id: dict[str, dict[str, Any]],
-) -> Any:
+) -> list[dict[str, Any]]:
     unmapped_answered_questions = []
     for question_id, value in sorted(answers.items()):
         if question_id in mapped_question_ids or not value_is_answered(value):
             continue
         # A control question with boxes on this form still has to match one. A No may have no box of its own.
-        has_boxes = question_id in CHECKBOX_FIELD_MAP[normalized_form_key]
+        has_boxes = question_id in CHECKBOX_FIELD_MAP.get(normalized_form_key, {})
         if question_id in NON_PDF_CONTROL_QUESTIONS and (not has_boxes or value is False):
             continue
         question = question_by_id.get(question_id, {})
@@ -889,9 +849,7 @@ def build_form_pdf_field_payload(
             if normalized_form_key == "i130"
             else build_i130a_pdf_field_payload(answers, available_fields)
         )
-        mapped_question_ids = {
-            entry["field_key"] for entry in family_payload.mapped_fields if isinstance(entry.get("field_key"), str)
-        }
+        mapped_question_ids = {entry["field_key"] for entry in family_payload.mapped_fields}
         mapped_questions = [
             {
                 "question_id": entry["field_key"],
@@ -899,23 +857,16 @@ def build_form_pdf_field_payload(
                 "pdf_fields": entry["pdf_fields"],
             }
             for entry in family_payload.mapped_fields
-            if isinstance(entry.get("field_key"), str)
         ]
-        unmapped_answered_questions = []
         # The combined address answer is written through its street, city, state, and ZIP parts.
         if "beneficiary_current_address_line1" in mapped_question_ids:
             mapped_question_ids.add("beneficiary_current_address")
-        for question_id, value in sorted(without_zip_postal_aliases(answers).items()):
-            if question_id in mapped_question_ids or question_id in NON_PDF_CONTROL_QUESTIONS or not value_is_answered(value):
-                continue
-            question = question_by_id.get(question_id, {})
-            unmapped_answered_questions.append(
-                {
-                    "question_id": question_id,
-                    "label": question.get("label", question_id),
-                    "pdf_ref": question.get("pdf_ref", ""),
-                }
-            )
+        unmapped_answered_questions = _unmapped_form_questions(
+            answers=without_zip_postal_aliases(answers),
+            mapped_question_ids=mapped_question_ids,
+            normalized_form_key=normalized_form_key,
+            question_by_id=question_by_id,
+        )
         return FormPdfFieldPayload(
             text_values=family_payload.text_values,
             checkbox_values=family_payload.checkbox_values,
@@ -926,16 +877,14 @@ def build_form_pdf_field_payload(
 
     text_values: dict[str, str] = {}
     checkbox_values: dict[str, str] = {}
-    mapped_questions: list[dict[str, Any]] = []
-    mapped_question_ids: set[str] = set()
+    # The PDF fields each answered question filled.
+    mapped: dict[str, list[str]] = {}
 
     _add_form_map_fields(
         answers=answers,
         checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
-        mapped_questions=mapped_questions,
+        mapped=mapped,
         normalized_form_key=normalized_form_key,
-        question_by_id=question_by_id,
         text_values=text_values,
     )
 
@@ -950,17 +899,10 @@ def build_form_pdf_field_payload(
             ("beneficiary_other_names", name_fields),
             (OTHER_NAME_BIRTH_DATES_ID, birth_date_fields),
         ):
-            if not pdf_fields:
-                continue
-            mapped_question_ids.add(question_id)
-            mapped_questions.append(
-                {
-                    "question_id": question_id,
-                    "label": question_by_id.get(question_id, {}).get("label", question_id),
-                    "pdf_fields": pdf_fields,
-                }
-            )
+            if pdf_fields:
+                mapped[question_id] = pdf_fields
 
+    mapped_question_ids = set(mapped)
     if normalized_form_key == "i131":
         _wrap_i131_travel_text(text_values)
         if value_is_answered(answers.get(I131_ALL_RACES_KEY)):
@@ -972,10 +914,17 @@ def build_form_pdf_field_payload(
         for field_name, value in I864_HOUSEHOLD_DEFAULT_TEXT_VALUES.items():
             text_values.setdefault(field_name, value)
 
-    available = available_fields or set()
-    filled_fields = set(text_values) | set(checkbox_values)
-    missing_template_fields = sorted(filled_fields - available) if available else []
+    filled_fields = {*text_values, *checkbox_values}
+    missing_template_fields = sorted(filled_fields - available_fields) if available_fields else []
 
+    mapped_questions = [
+        {
+            "question_id": question_id,
+            "label": question_by_id.get(question_id, {}).get("label", question_id),
+            "pdf_fields": pdf_fields,
+        }
+        for question_id, pdf_fields in mapped.items()
+    ]
     unmapped_answered_questions = _unmapped_form_questions(
         answers=answers,
         mapped_question_ids=mapped_question_ids,
@@ -1027,21 +976,7 @@ def generate_form_pdf_from_answers(
     reader = template.reader
     payload = build_form_pdf_field_payload(normalized_form_key, answers, set(template.field_names))
 
-    try:
-        writer = PdfWriter(clone_from=reader)
-    except ValueError:
-        root = reader.trailer.get("/Root", {})
-        if hasattr(root, "pop"):
-            root.pop(NameObject("/Metadata"), None)
-        try:
-            writer = PdfWriter(clone_from=reader)
-        except ValueError:
-            writer = PdfWriter()
-            for page in reader.pages:
-                writer.add_page(page)
-            acroform = root.get("/AcroForm") if hasattr(root, "get") else None
-            if acroform:
-                writer._root_object.update({NameObject("/AcroForm"): acroform})
+    writer = pdf_writer_from_reader(reader)
     use_saved_appearances(writer)
     set_text_values(writer, payload.text_values)
     set_checkbox_values(writer, payload.checkbox_values)

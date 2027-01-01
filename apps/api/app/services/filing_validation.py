@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -16,7 +18,7 @@ from app.services.filing_validators.i765 import I765FilingValidator
 from app.services.filing_validators.i864 import I864FilingValidator
 from app.services.filing_validators.shared import (
     DEFAULT_VALIDATION_SCOPE,
-    ROADMAP_FORM_CODES,
+    SEVERITIES,
     SUPPORTED_FORM_CODES,
     default_template_path,
     form_label,
@@ -26,7 +28,8 @@ from app.services.filing_validators.shared import (
     unsupported_form_result,
 )
 from app.services.intake import derive_case_facts, get_merged_case_intake
-from app.services.rules.filing_validation import FilingValidationContext, FilingValidationRuleEngine, FormValidator
+
+FormValidator = Callable[[Session, UUID, Path | None], dict[str, Any]]
 
 
 def build_validation_roadmap(requested_form_codes: list[str]) -> list[dict[str, Any]]:
@@ -68,21 +71,7 @@ def build_validation_roadmap(requested_form_codes: list[str]) -> list[dict[str, 
             "next_step": "Expand the source-dated I-130A question map to every line.",
         },
     ]
-    for form_code in ROADMAP_FORM_CODES:
-        if form_code in {"form_i485", "form_i864", "form_g1145", "form_i765", "form_i131", "form_i130", "form_i130a"}:
-            continue
-        roadmap.append(
-            {
-                "form_code": form_code,
-                "status": "planned",
-                "next_step": "Extract the blank PDF fields, create a source-dated question map, then add record, PDF, and cross-document rules.",
-            }
-        )
-    extra_codes = [
-        code
-        for code in requested_form_codes
-        if code not in SUPPORTED_FORM_CODES and code not in ROADMAP_FORM_CODES
-    ]
+    extra_codes = [code for code in requested_form_codes if code not in SUPPORTED_FORM_CODES]
     for form_code in extra_codes:
         roadmap.append(
             {
@@ -151,22 +140,16 @@ def validate_case_filings(
     """Validates a case's forms and returns a report with an overall status."""
     requested_form_codes = form_codes or list(DEFAULT_VALIDATION_SCOPE)
     templates = template_paths or {}
-    results = FilingValidationRuleEngine(_filing_validation_registry()).evaluate(
-        FilingValidationContext(
-            session=session,
-            case_id=case_id,
-            template_paths=templates,
-            default_template_path=default_template_path,
-            unsupported_form_result=unsupported_form_result,
-        ),
-        requested_form_codes,
-    )
+    registry = _filing_validation_registry()
+    results: list[dict[str, Any]] = []
+    for form_code in requested_form_codes:
+        template_path = Path(templates[form_code]) if form_code in templates else default_template_path(form_code)
+        validator = registry.get(form_code)
+        results.append(
+            validator(session, case_id, template_path) if validator else unsupported_form_result(form_code, template_path)
+        )
 
-    issue_counts = {
-        "blocking": sum(result["issue_counts"]["blocking"] for result in results),
-        "important": sum(result["issue_counts"]["important"] for result in results),
-        "recommended": sum(result["issue_counts"]["recommended"] for result in results),
-    }
+    issue_counts = {severity: sum(result["issue_counts"][severity] for result in results) for severity in SEVERITIES}
     facts = derive_case_facts(get_merged_case_intake(session, case_id))
     summary = {
         "status": status_for_counts(issue_counts),

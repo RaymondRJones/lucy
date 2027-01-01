@@ -21,7 +21,6 @@ from app.services.filing_validators.shared import (
     as_bool,
     as_float,
     build_issue,
-    confirmed_uploads,
     form_result,
     inspect_template_fields,
     normalize_scalar,
@@ -31,6 +30,7 @@ from app.services.filing_validators.shared import (
 from app.services.form_ingestion import get_form_state
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.pdf_fields import normalize_us_state
+from app.services.uploads import confirmed_uploads
 
 # Form I-864 instructions, edition 08/24/26, Part 7, Item 10: assets must equal three times the income gap when a U.S.
 # citizen sponsors a spouse, and five times otherwise. Verified 2026-12-31,
@@ -285,8 +285,6 @@ def _check_i864_tax_employment_and_fees(
 
 
 class I864FilingValidator:
-    form_code = "form_i864"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = get_merged_case_intake(session, case_id)
         answers = get_form_state(session, case_id, "i864")["answers"]

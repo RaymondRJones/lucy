@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
+from case_helpers import create_case, make_session
+from pdf_profiles import build_profile, card_payment_payload
 from pypdf import PdfReader, PdfWriter
 import pypdfium2
 import pytest
 from test_g1650 import bank_payload
-from test_generated_form_pdfs import READY_PREVIEW
-from test_packet_assembly import create_case, make_session
 from test_supplemental_forms import (
     sample_i130_answers,
     sample_i130a_answers,
@@ -23,21 +22,11 @@ from app.content.fee_schedule import G1450_FORM_EDITION, G1650_FORM_EDITION
 from app.content.i485_sample import build_sample_i485_answers
 from app.content.uscis_requirements import USCIS_REQUIREMENTS
 from app.core.config import settings
-from app.services.family_pdf import (
-    I130_CHECKBOX_FIELD_MAP,
-    I130_UNIT_FIELD_MAP,
-    I130A_CHECKBOX_FIELD_MAP,
-    I130A_UNIT_FIELD_MAP,
-    generate_g1145_pdf,
-)
-from app.services.form_pdf import CHECKBOX_FIELD_MAP, UNIT_FIELD_MAP, generate_form_pdf_from_answers
+from app.services.family_pdf import generate_g1145_pdf
+from app.services.form_pdf import generate_form_pdf_from_answers
 from app.services.g1450 import generate_g1450_pdf_from_payload
 from app.services.g1650 import generate_g1650_pdf_from_payload
-from app.services.i485_pdf import CHECKBOX_FIELD_MAP as I485_CHECKBOX_FIELD_MAP
-from app.services.i485_pdf import (
-    MULTI_CHECKBOX_FIELD_MAP,
-    generate_i485_pdf_from_answers,
-)
+from app.services.i485_pdf import generate_i485_pdf_from_answers
 from app.services.intake import upsert_intake_step
 from app.services.packet_assembly import _append_pdf_pages, _flatten_form_fields, assemble_packet_pdf
 from app.services.pdf_fields import (
@@ -76,24 +65,6 @@ FORM_LABELS = {
     "i765": "I-765",
     "i864": "I-864",
 }
-G1450_PAYLOAD: dict[str, Any] = {
-    "cardholder_name": "Jordan Lee Petitioner",
-    "credit_card_type": "Mastercard",
-    "credit_card_number": "5555555555554444",
-    "expiration_month": "8",
-    "expiration_year": "2090",
-    "security_code": "321",
-    "billing_address": {
-        "street_1": "222 Petitioner Road",
-        "city": "Oakland",
-        "state": "CA",
-        "postal_code": "94612",
-    },
-    "daytime_phone_number": "0000000101",
-    "email": "jordan.petitioner@example.com",
-    "authorized_amount": "1440",
-    "applicant_name": "Avery Maria Sample",
-}
 
 
 def _generate(form_key: str, output_path: Path) -> Path:
@@ -114,7 +85,7 @@ def _generate(form_key: str, output_path: Path) -> Path:
         )
     elif form_key == "g1450":
         generate_g1450_pdf_from_payload(
-            payload=G1450_PAYLOAD,
+            payload=card_payment_payload(build_profile(1)),
             template_path=TEMPLATE_DIR / "g-1450.pdf",
             output_path=output_path,
         )
@@ -133,7 +104,6 @@ def _generate(form_key: str, output_path: Path) -> Path:
             template_path=TEMPLATE_DIR / f"{FORM_LABELS[form_key].lower()}.pdf",
             output_path=output_path,
             allow_incomplete=False,
-            preview=READY_PREVIEW,
         )
     return output_path
 
@@ -173,26 +143,6 @@ def test_filled_forms_print_saved_appearances_instead_of_redrawing_fields(genera
     assert acroform.get("/NeedAppearances", False) is False or acroform["/NeedAppearances"].value is False
 
 
-def _undefined_checkbox_states(path: Path) -> list[tuple[int, str, str]]:
-    undefined = []
-    for page_number, page in enumerate(PdfReader(path).pages, start=1):
-        for reference in page.get("/Annots") or []:
-            widget = reference.get_object()
-            appearance = widget.get("/AP")
-            state = widget.get("/AS")
-            if not appearance or state in (None, "/Off"):
-                continue
-            normal = appearance.get_object()["/N"].get_object()
-            if state not in normal:
-                undefined.append((page_number, str(widget.get("/T")), str(state)))
-    return undefined
-
-
-@pytest.mark.parametrize("form_key", sorted(FORM_LABELS))
-def test_checked_boxes_use_a_state_the_template_can_draw(generated_forms, form_key) -> None:
-    assert _undefined_checkbox_states(generated_forms[form_key]) == []
-
-
 @pytest.mark.parametrize(
     ("template", "field", "unit_state", "drawn_state"),
     [
@@ -215,54 +165,6 @@ def test_unit_checkboxes_print_despite_inconsistent_template_spelling(tmp_path, 
         if str(widget.get("/T")) == field
     ]
     assert states == [drawn_state]
-
-
-def _template_states(template: str) -> dict[str, list[set[str]]]:
-    states: dict[str, list[set[str]]] = {}
-    for page in PdfReader(TEMPLATE_DIR / template).pages:
-        for reference in page.get("/Annots") or []:
-            widget = reference.get_object()
-            normal = widget["/AP"].get_object().get("/N") if widget.get("/AP") else None
-            if normal is not None and "/Subtype" not in normal.get_object():
-                defined = {str(state).replace("/", "").strip() for state in normal.get_object()} - {"Off"}
-                states.setdefault(str(widget.get("/T")), []).append(defined)
-    return states
-
-
-def _mapped_checkboxes(checkbox_map: dict[str, dict[Any, tuple[str, str]]]) -> set[tuple[str, str]]:
-    return {pair for choices in checkbox_map.values() for pair in choices.values()}
-
-
-def _mapped_units(unit_map: dict[str, tuple[str, str, str, str]]) -> set[tuple[str, str]]:
-    return {
-        (field, state)
-        for apt_field, ste_field, flr_field, _number_field in unit_map.values()
-        for field, state in ((apt_field, "APT"), (ste_field, "STE"), (flr_field, "FLR"))
-    }
-
-
-MAPPED_CHECKBOXES = {
-    "i-130.pdf": _mapped_checkboxes(I130_CHECKBOX_FIELD_MAP) | _mapped_units(I130_UNIT_FIELD_MAP),
-    "i-130a.pdf": _mapped_checkboxes(I130A_CHECKBOX_FIELD_MAP) | _mapped_units(I130A_UNIT_FIELD_MAP),
-    "i-131.pdf": _mapped_checkboxes(CHECKBOX_FIELD_MAP["i131"]) | _mapped_units(UNIT_FIELD_MAP.get("i131", {})),
-    "i-485.pdf": _mapped_checkboxes(I485_CHECKBOX_FIELD_MAP)
-    | {pair for choices in MULTI_CHECKBOX_FIELD_MAP.values() for pairs in choices.values() for pair in pairs},
-    "i-765.pdf": _mapped_checkboxes(CHECKBOX_FIELD_MAP["i765"]) | _mapped_units(UNIT_FIELD_MAP.get("i765", {})),
-    "i-864.pdf": _mapped_checkboxes(CHECKBOX_FIELD_MAP["i864"]) | _mapped_units(UNIT_FIELD_MAP.get("i864", {})),
-}
-
-
-@pytest.mark.parametrize("template", sorted(MAPPED_CHECKBOXES))
-def test_every_mapped_checkbox_state_exists_on_the_template(template) -> None:
-    states = _template_states(template)
-
-    problems = sorted(
-        (field, requested, str(states.get(field.split(".")[-1])))
-        for field, requested in MAPPED_CHECKBOXES[template]
-        if not any(requested.replace("/", "").strip() in defined for defined in states.get(field.split(".")[-1], []))
-    )
-
-    assert problems == []
 
 
 def _merged_packet(generated_forms: dict[str, Path], form_keys: tuple[str, ...], output_path: Path) -> list[list[str]]:

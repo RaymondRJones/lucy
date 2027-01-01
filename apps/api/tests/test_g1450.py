@@ -3,17 +3,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+from case_helpers import create_case, make_client_session, make_session
 from pypdf import PdfReader
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
 from app.api import routes
-from app.db.session import get_session
 from app.main import app
 from app.models.entities import CaseChecklistItem, CaseRecord
-from app.schemas.common import G1450CardDetailsWrite, PacketAssemblyGenerateRequest
+from app.schemas.common import G1450CardDetailsWrite
 from app.services.g1450 import (
     generate_case_g1450_packet,
     generate_case_g1450_packet_from_payload,
@@ -55,12 +53,6 @@ PAYMENT_PAYLOAD = {
 }
 
 
-def require_g1450_template() -> Path:
-    if not G1450_TEMPLATE.exists():
-        pytest.skip("Local G-1450 template is not included in blank-immigration-documents.")
-    return G1450_TEMPLATE
-
-
 def _checklist_item(case_id, code: str, sort_order: int = 0) -> CaseChecklistItem:
     return CaseChecklistItem(
         case_id=case_id,
@@ -84,20 +76,8 @@ def _page_field_value(reader: PdfReader, field_name: str) -> str | None:
     return None
 
 
-def _create_engine():
-    return create_engine("sqlite://", connect_args={"check_same_thread": False})
-
-
-def _seed_payment_case(
-    session: Session,
-    *,
-    codes: list[str],
-    case_name: str = "Payment regression test",
-) -> CaseRecord:
-    case = CaseRecord(case_name=case_name)
-    session.add(case)
-    session.commit()
-    session.refresh(case)
+def _seed_payment_case(session: Session, codes: list[str]) -> CaseRecord:
+    case = create_case(session)
     for index, code in enumerate(codes):
         session.add(_checklist_item(case.id, code, sort_order=index))
     upsert_intake_step(session, case.id, "baseline", BENEFICIARY_INTAKE)
@@ -111,20 +91,8 @@ def test_generate_g1450_pdf_from_card_json(tmp_path: Path):
     card_json.write_text(
         json.dumps(
             {
+                **PAYMENT_PAYLOAD,
                 "cardholder_name": "Jane Q Example",
-                "credit_card_type": "Visa",
-                "credit_card_number": "4111111111111111",
-                "expiration_month": "8",
-                "expiration_year": "2090",
-                "security_code": "123",
-                "billing_address": {
-                    "street_1": "123 Example St",
-                    "street_2": "Apt 4B",
-                    "city": "Los Angeles",
-                    "state": "CA",
-                    "postal_code": "90001",
-                },
-                "daytime_phone_number": "0000000123",
                 "authorized_amount": "675.00",
                 "applicant_name": "Jane Q Example",
             }
@@ -134,7 +102,7 @@ def test_generate_g1450_pdf_from_card_json(tmp_path: Path):
 
     result = generate_g1450_pdf(
         card_json_path=card_json,
-        template_path=require_g1450_template(),
+        template_path=G1450_TEMPLATE,
         output_path=output,
     )
 
@@ -157,7 +125,7 @@ def test_g1450_ticks_floor_and_prints_phone_digits(tmp_path: Path):
         "daytime_phone_number": "+1 (713) 555-0100",
     }
     output = tmp_path / "g1450.pdf"
-    generate_g1450_pdf_from_payload(payload=payload, template_path=require_g1450_template(), output_path=output)
+    generate_g1450_pdf_from_payload(payload=payload, template_path=G1450_TEMPLATE, output_path=output)
     reader = PdfReader(output)
 
     assert _page_field_value(reader, "CCHolderAptSteFlrNumber[0]") == "3rd"
@@ -169,71 +137,19 @@ def test_g1450_ticks_floor_and_prints_phone_digits(tmp_path: Path):
 
 
 def test_generate_case_g1450_packet_uses_applicable_payable_forms(tmp_path: Path):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
     card_json = tmp_path / "card.json"
     card_json.write_text(
-        json.dumps(
-            {
-                "cardholder_name": "Jane Q Example",
-                "credit_card_type": "Visa",
-                "credit_card_number": "4111111111111111",
-                "expiration_month": "8",
-                "expiration_year": "2090",
-                "security_code": "123",
-                "billing_address": {
-                    "street_1": "123 Example St",
-                    "street_2": "Apt 4B",
-                    "city": "Los Angeles",
-                    "state": "CA",
-                    "postal_code": "90001",
-                },
-                "daytime_phone_number": "0000000123",
-                "authorized_amount": "1.00",
-                "signature_name": "Jane Q Example",
-            }
-        ),
+        json.dumps({**PAYMENT_PAYLOAD, "cardholder_name": "Jane Q Example", "signature_name": "Jane Q Example"}),
         encoding="utf-8",
     )
-    with Session(engine) as session:
-        case = CaseRecord(case_name="Payment test")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
-        for index, code in enumerate(["form_i130", "form_i485", "form_i765", "form_i864"]):
-            session.add(
-                CaseChecklistItem(
-                    case_id=case.id,
-                    code=code,
-                    category="forms",
-                    label=code,
-                    applicability="required",
-                    owner_role="shared",
-                    description="test",
-                    why_needed="test",
-                    sort_order=index,
-                )
-            )
-        upsert_intake_step(
-            session,
-            case.id,
-            "baseline",
-            {
-                "beneficiary_first_name": "Avery",
-                "beneficiary_middle_name": "Maria",
-                "beneficiary_last_name": "Sample",
-                "petitioner_first_name": "Jordan",
-                "petitioner_middle_name": "Taylor",
-                "petitioner_last_name": "Petitioner",
-            },
-        )
-        session.commit()
+    with make_session() as session:
+        case = _seed_payment_case(session, ["form_i130", "form_i485", "form_i765", "form_i864"])
 
         packet = generate_case_g1450_packet(
             session=session,
             case_id=case.id,
             card_json_path=card_json,
-            template_path=require_g1450_template(),
+            template_path=G1450_TEMPLATE,
             output_dir=tmp_path,
         )
 
@@ -258,74 +174,9 @@ def test_generate_case_g1450_packet_uses_applicable_payable_forms(tmp_path: Path
     assert _page_field_value(i485_reader, "SignatureOfApplicant[0]") in {None, ""}
 
 
-def test_generate_case_g1450_packet_defaults_applicant_name_to_beneficiary(tmp_path: Path):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        case = CaseRecord(case_name="Payment beneficiary name test")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
-        session.add(_checklist_item(case.id, "form_i485"))
-        upsert_intake_step(
-            session,
-            case.id,
-            "baseline",
-            {
-                "beneficiary_first_name": "Avery",
-                "beneficiary_middle_name": "Maria",
-                "beneficiary_last_name": "Sample",
-                "petitioner_first_name": "Jordan",
-                "petitioner_middle_name": "Taylor",
-                "petitioner_last_name": "Petitioner",
-            },
-        )
-        session.commit()
-
-        packet = generate_case_g1450_packet_from_payload(
-            session=session,
-            case_id=case.id,
-            payload={
-                "cardholder_name": "Jordan Taylor Petitioner",
-                "credit_card_type": "Visa",
-                "credit_card_number": "4111111111111111",
-                "expiration_month": "8",
-                "expiration_year": "2090",
-                "security_code": "123",
-                "billing_address": {
-                    "street_1": "123 Example St",
-                    "street_2": "Apt 4B",
-                    "city": "Los Angeles",
-                    "state": "CA",
-                    "postal_code": "90001",
-                },
-                "daytime_phone_number": "0000000123",
-                "authorized_amount": "1.00",
-                "signature_name": "Jordan Taylor Petitioner",
-            },
-            template_path=require_g1450_template(),
-            output_dir=tmp_path,
-        )
-
-    generated = packet.generated[0]
-    reader = PdfReader(generated.output_path)
-    assert _page_field_value(reader, "FamilyName[0]") == "Sample"
-    assert _page_field_value(reader, "GivenName[0]") == "Avery"
-    assert _page_field_value(reader, "MiddleName[0]") == "Maria"
-    assert _page_field_value(reader, "CCHolderGivenName[0]") == "Jordan"
-    assert _page_field_value(reader, "CCHolderMiddleName[0]") == "Taylor"
-    assert _page_field_value(reader, "SignatureOfApplicant[0]") in {None, ""}
-
-
 def test_case_g1450_generation_overrides_stale_signature_for_all_beneficiary_forms(tmp_path: Path):
-    engine = _create_engine()
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        case = _seed_payment_case(
-            session,
-            codes=["form_i485", "form_i765", "form_i131"],
-            case_name="Beneficiary payment form regression test",
-        )
+    with make_session() as session:
+        case = _seed_payment_case(session, ["form_i485", "form_i765", "form_i131"])
 
         packet = generate_case_g1450_packet_from_payload(
             session=session,
@@ -335,7 +186,7 @@ def test_case_g1450_generation_overrides_stale_signature_for_all_beneficiary_for
                 "signature_name": "Jordan Taylor Petitioner",
                 "applicant_name": "Jordan Taylor Petitioner",
             },
-            template_path=require_g1450_template(),
+            template_path=G1450_TEMPLATE,
             output_dir=tmp_path,
         )
 
@@ -352,14 +203,8 @@ def test_case_g1450_generation_overrides_stale_signature_for_all_beneficiary_for
 
 
 def test_case_g1450_generation_uses_petitioner_for_i130_even_with_beneficiary_applicant_payload(tmp_path: Path):
-    engine = _create_engine()
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        case = _seed_payment_case(
-            session,
-            codes=["form_i130"],
-            case_name="Petitioner payment form regression test",
-        )
+    with make_session() as session:
+        case = _seed_payment_case(session, ["form_i130"])
 
         packet = generate_case_g1450_packet_from_payload(
             session=session,
@@ -369,7 +214,7 @@ def test_case_g1450_generation_uses_petitioner_for_i130_even_with_beneficiary_ap
                 "applicant_name": "Avery Maria Sample",
                 "signature_name": "Avery Maria Sample",
             },
-            template_path=require_g1450_template(),
+            template_path=G1450_TEMPLATE,
             output_dir=tmp_path,
         )
 
@@ -395,49 +240,16 @@ def test_g1450_card_payload_contract_does_not_accept_signature_name():
     assert "signature_name" not in payload.model_dump()
 
 
-def test_packet_assembly_payment_payload_contract_does_not_accept_signature_name():
-    request = PacketAssemblyGenerateRequest.model_validate(
-        {
-            "state_code": "CA",
-            "carrier": "usps",
-            "g1450_payment": {
-                **PAYMENT_PAYLOAD,
-                "signature_name": "Jordan Taylor Petitioner",
-            },
-            "g1450_selected_checklist_codes": ["form_i485"],
-        }
-    )
-
-    assert request.g1450_payment is not None
-    assert "signature_name" not in request.g1450_payment.model_dump()
-
-
 def test_g1450_generate_endpoint_ignores_signature_name_and_uses_beneficiary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    require_g1450_template()
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-
-    def override_get_session():
-        yield session
-
-    app.dependency_overrides[get_session] = override_get_session
+    client, session = make_client_session()
     monkeypatch.setattr(routes, "GENERATED_PDF_DIR", tmp_path)
     try:
-        case = _seed_payment_case(
-            session,
-            codes=["form_i485"],
-            case_name="Payment generation endpoint regression test",
-        )
+        case = _seed_payment_case(session, ["form_i485"])
 
-        response = TestClient(app).post(
+        response = client.post(
             f"/api/v1/cases/{case.id}/g1450/generate",
             json={
                 **PAYMENT_PAYLOAD,
@@ -464,28 +276,8 @@ def test_g1450_generate_endpoint_ignores_signature_name_and_uses_beneficiary(
 
 
 def test_g1450_payment_options_include_payable_and_zero_fee_forms():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        case = CaseRecord(case_name="Payment option test")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
-        for index, code in enumerate(["form_i130", "form_i485", "form_i864"]):
-            session.add(
-                CaseChecklistItem(
-                    case_id=case.id,
-                    code=code,
-                    category="forms",
-                    label=code,
-                    applicability="required",
-                    owner_role="shared",
-                    description="test",
-                    why_needed="test",
-                    sort_order=index,
-                )
-            )
-        session.commit()
+    with make_session() as session:
+        case = _seed_payment_case(session, ["form_i130", "form_i485", "form_i864"])
 
         options = get_case_g1450_payment_options(session, case.id)
 
@@ -497,81 +289,31 @@ def test_g1450_payment_options_include_payable_and_zero_fee_forms():
 
 
 def test_g1450_payment_options_endpoint_returns_case_options():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-
-    def override_get_session():
-        yield session
-
-    app.dependency_overrides[get_session] = override_get_session
+    client, session = make_client_session()
     try:
-        case = CaseRecord(case_name="Payment endpoint test")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
-        session.add(_checklist_item(case.id, "form_i130"))
-        session.commit()
+        case = _seed_payment_case(session, ["form_i130"])
 
-        response = TestClient(app).get(f"/api/v1/cases/{case.id}/g1450/payment-options")
+        response = client.get(f"/api/v1/cases/{case.id}/g1450/payment-options")
 
         assert response.status_code == 200
         payload = response.json()
         assert payload["case_id"] == str(case.id)
         assert payload["options"][0]["checklist_code"] == "form_i130"
         assert payload["options"][0]["paper_fee"] == "675.00"
-        assert isinstance(payload["template_exists"], bool)
+        assert payload["template_exists"] is True
     finally:
         app.dependency_overrides.clear()
         session.close()
 
 
 def test_generate_case_g1450_packet_can_skip_unselected_forms_without_template(tmp_path: Path):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        case = CaseRecord(case_name="Selected payment test")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
-        for index, code in enumerate(["form_i130", "form_i485", "form_i864"]):
-            session.add(
-                CaseChecklistItem(
-                    case_id=case.id,
-                    code=code,
-                    category="forms",
-                    label=code,
-                    applicability="required",
-                    owner_role="shared",
-                    description="test",
-                    why_needed="test",
-                    sort_order=index,
-                )
-            )
-        session.commit()
+    with make_session() as session:
+        case = _seed_payment_case(session, ["form_i130", "form_i485", "form_i864"])
 
         packet = generate_case_g1450_packet_from_payload(
             session=session,
             case_id=case.id,
-            payload={
-                "cardholder_name": "Jane Q Example",
-                "credit_card_type": "Visa",
-                "credit_card_number": "4111111111111111",
-                "expiration_month": "8",
-                "expiration_year": "2090",
-                "security_code": "123",
-                "billing_address": {
-                    "street_1": "123 Example St",
-                    "street_2": "Apt 4B",
-                    "city": "Los Angeles",
-                    "state": "CA",
-                    "postal_code": "90001",
-                },
-            },
+            payload=PAYMENT_PAYLOAD,
             template_path=tmp_path / "missing-g-1450.pdf",
             output_dir=tmp_path,
             selected_checklist_codes=["form_i864"],
@@ -583,46 +325,14 @@ def test_generate_case_g1450_packet_can_skip_unselected_forms_without_template(t
 
 
 def test_generate_case_g1450_packet_rejects_selected_forms_not_applicable(tmp_path: Path):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        case = CaseRecord(case_name="Missing payment form test")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
-        session.add(
-            CaseChecklistItem(
-                case_id=case.id,
-                code="form_i130",
-                category="forms",
-                label="form_i130",
-                applicability="required",
-                owner_role="shared",
-                description="test",
-                why_needed="test",
-                sort_order=0,
-            )
-        )
-        session.commit()
+    with make_session() as session:
+        case = _seed_payment_case(session, ["form_i130"])
 
         with pytest.raises(ValueError, match="not applicable"):
             generate_case_g1450_packet_from_payload(
                 session=session,
                 case_id=case.id,
-                payload={
-                    "cardholder_name": "Jane Q Example",
-                    "credit_card_type": "Visa",
-                    "credit_card_number": "4111111111111111",
-                    "expiration_month": "8",
-                    "expiration_year": "2090",
-                    "security_code": "123",
-                    "billing_address": {
-                        "street_1": "123 Example St",
-                        "city": "Los Angeles",
-                        "state": "CA",
-                        "postal_code": "90001",
-                    },
-                },
+                payload=PAYMENT_PAYLOAD,
                 template_path=tmp_path / "missing-g-1450.pdf",
                 output_dir=tmp_path,
                 selected_checklist_codes=["form_i131"],

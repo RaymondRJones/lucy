@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import NameObject
+from pypdf import PdfWriter
 
 from app.content.admission_classes import i130_class_of_admission_code
 from app.core.config import settings
@@ -28,8 +27,8 @@ from app.services.pdf_fields import (
     normalized_address_for_pdf,
     number_for_pdf,
     overlong_field_names,
+    pdf_writer_from_reader,
     read_blank_template,
-    set_checkbox_values,
     set_text_values,
     unprintable_character_warning,
     use_saved_appearances,
@@ -38,11 +37,7 @@ from app.services.pdf_fields import (
 )
 
 DEFAULT_FAMILY_OUTPUT_DIR = settings.generated_dir
-DEFAULT_FAMILY_TEMPLATE_PATHS = {
-    "g1145": Path("blank-immigration-documents/g-1145.pdf"),
-    "i130": Path("blank-immigration-documents/i-130.pdf"),
-    "i130a": Path("blank-immigration-documents/i-130a.pdf"),
-}
+DEFAULT_G1145_TEMPLATE_PATH = Path("blank-immigration-documents/g-1145.pdf")
 
 I130_DATE_FIELD_KEYS = {
     "petitioner_date_of_birth",
@@ -613,15 +608,8 @@ class FamilyPdfFieldPayload:
 
 @dataclass(frozen=True)
 class GeneratedFamilyPdf:
-    case_id: UUID
-    form_key: str
-    form_code: str
     output_path: Path
-    template_path: Path
     field_count: int
-    text_field_count: int
-    checkbox_field_count: int
-    mapped_field_count: int
     missing_template_fields: list[str]
     warnings: list[str]
     # The filled form before it was written, so a packet can copy its pages without reading the file back.
@@ -642,13 +630,7 @@ def _as_pdf_value(field_key: str, value: Any, date_field_keys: set[str]) -> str:
         return normalize_us_state(value)
     if isinstance(value, bool):
         return "Yes" if value else "No"
-    if isinstance(value, (int, float)):
-        return str(value)
     return str(value).strip()
-
-
-def _first_marriage_count() -> str:
-    return "1"
 
 
 def without_zip_postal_aliases(values: dict[str, Any]) -> dict[str, Any]:
@@ -682,8 +664,8 @@ def _normalized_i130_values(values: dict[str, Any]) -> dict[str, Any]:
             normalized["beneficiary_class_of_admission"]
         )
     if normalized.get("first_marriage_for_both") is True:
-        normalized.setdefault("petitioner_marriage_count", _first_marriage_count())
-        normalized.setdefault("beneficiary_marriage_count", _first_marriage_count())
+        normalized.setdefault("petitioner_marriage_count", "1")
+        normalized.setdefault("beneficiary_marriage_count", "1")
     if value_is_answered(normalized.get("marriage_date")):
         normalized.setdefault("relationship_spouse", True)
         normalized.setdefault("petitioner_current_marital_status", "married")
@@ -777,18 +759,6 @@ def _field_values_for_unit_map(
                     "pdf_fields": selected_fields,
                 }
             )
-
-
-def _append_missing_template_fields(
-    *,
-    text_values: dict[str, str],
-    checkbox_values: dict[str, str],
-    available_fields: set[str] | None,
-) -> list[str]:
-    if not available_fields:
-        return []
-    filled_fields = set(text_values) | set(checkbox_values)
-    return sorted(filled_fields - available_fields)
 
 
 def _entry_text(source_key: str, value: Any) -> str:
@@ -1109,11 +1079,7 @@ def build_i130_pdf_field_payload(
         text_values=text_values,
         checkbox_values=checkbox_values,
         mapped_fields=mapped_fields,
-        missing_template_fields=_append_missing_template_fields(
-            text_values=text_values,
-            checkbox_values=checkbox_values,
-            available_fields=available_fields,
-        ),
+        missing_template_fields=sorted({*text_values, *checkbox_values} - available_fields) if available_fields else [],
     )
 
 
@@ -1200,11 +1166,7 @@ def build_i130a_pdf_field_payload(
         text_values=text_values,
         checkbox_values=checkbox_values,
         mapped_fields=mapped_fields,
-        missing_template_fields=_append_missing_template_fields(
-            text_values=text_values,
-            checkbox_values=checkbox_values,
-            available_fields=available_fields,
-        ),
+        missing_template_fields=sorted({*text_values, *checkbox_values} - available_fields) if available_fields else [],
     )
 
 
@@ -1229,53 +1191,30 @@ def build_g1145_pdf_field_payload(
         text_values=text_values,
         checkbox_values={},
         mapped_fields=mapped_fields,
-        missing_template_fields=_append_missing_template_fields(
-            text_values=text_values,
-            checkbox_values={},
-            available_fields=available_fields,
-        ),
+        missing_template_fields=sorted(set(text_values) - available_fields) if available_fields else [],
     )
 
 
-def _pdf_writer_from_reader(reader: PdfReader) -> PdfWriter:
-    try:
-        return PdfWriter(clone_from=reader)
-    except ValueError:
-        root = reader.trailer.get("/Root", {})
-        if hasattr(root, "pop"):
-            root.pop(NameObject("/Metadata"), None)
-        try:
-            return PdfWriter(clone_from=reader)
-        except ValueError:
-            writer = PdfWriter()
-            for page in reader.pages:
-                writer.add_page(page)
-            acroform = root.get("/AcroForm") if hasattr(root, "get") else None
-            if acroform:
-                writer._root_object.update({NameObject("/AcroForm"): acroform})
-            return writer
-
-
-def _generate_family_pdf_from_payload(
+def generate_g1145_pdf(
     *,
     case_id: UUID,
-    form_key: str,
-    payload: FamilyPdfFieldPayload,
-    template_path: Path,
+    values: dict[str, Any],
+    template_path: Path | None = None,
     output_path: Path | None = None,
     output_dir: Path = DEFAULT_FAMILY_OUTPUT_DIR,
-    extra_warnings: tuple[str, ...] = (),
 ) -> GeneratedFamilyPdf:
-    if not template_path.exists():
-        raise ValueError(f"{payload.form_code} PDF template not found: {template_path}")
-
-    reader = read_blank_template(template_path).reader
-    writer = _pdf_writer_from_reader(reader)
+    """Writes a G-1145 PDF."""
+    final_template_path = template_path or DEFAULT_G1145_TEMPLATE_PATH
+    if not final_template_path.exists():
+        raise ValueError(f"form_g1145 PDF template not found: {final_template_path}")
+    template = read_blank_template(final_template_path)
+    reader = template.reader
+    payload = build_g1145_pdf_field_payload(values, set(template.field_names))
+    writer = pdf_writer_from_reader(reader)
     use_saved_appearances(writer)
     set_text_values(writer, payload.text_values)
-    set_checkbox_values(writer, payload.checkbox_values)
 
-    final_output_path = output_path or output_dir / f"{case_id}-{form_key}.pdf"
+    final_output_path = output_path or output_dir / f"{case_id}-g1145.pdf"
     final_output_path.parent.mkdir(parents=True, exist_ok=True)
     with final_output_path.open("wb") as handle:
         writer.write(handle)
@@ -1291,97 +1230,16 @@ def _generate_family_pdf_from_payload(
     overflowing = overlong_field_names(reader, payload.text_values)
     if overflowing:
         warnings.append(OVERLONG_WARNING + ", ".join(overflowing))
-    warnings.extend(extra_warnings)
-
-    return GeneratedFamilyPdf(
-        case_id=case_id,
-        form_key=form_key,
-        form_code=payload.form_code,
-        output_path=final_output_path,
-        template_path=template_path,
-        field_count=len(payload.text_values) + len(payload.checkbox_values),
-        text_field_count=len(payload.text_values),
-        checkbox_field_count=len(payload.checkbox_values),
-        mapped_field_count=len(payload.mapped_fields),
-        missing_template_fields=payload.missing_template_fields,
-        warnings=warnings,
-        writer=writer,
-    )
-
-
-def generate_i130_pdf(
-    *,
-    case_id: UUID,
-    values: dict[str, Any],
-    template_path: Path | None = None,
-    output_path: Path | None = None,
-    output_dir: Path = DEFAULT_FAMILY_OUTPUT_DIR,
-) -> GeneratedFamilyPdf:
-    """Writes an I-130 PDF."""
-    final_template_path = template_path or DEFAULT_FAMILY_TEMPLATE_PATHS["i130"]
-    if not final_template_path.exists():
-        raise ValueError(f"form_i130 PDF template not found: {final_template_path}")
-    template = read_blank_template(final_template_path)
-    payload = build_i130_pdf_field_payload(values, set(template.field_names))
-    return _generate_family_pdf_from_payload(
-        case_id=case_id,
-        form_key="i130",
-        payload=payload,
-        template_path=final_template_path,
-        output_path=output_path,
-        output_dir=output_dir,
-        extra_warnings=(I130_CLASS_NOT_OFFERED_WARNING,) if i130_class_of_admission_not_offered(values) else (),
-    )
-
-
-def generate_i130a_pdf(
-    *,
-    case_id: UUID,
-    values: dict[str, Any],
-    template_path: Path | None = None,
-    output_path: Path | None = None,
-    output_dir: Path = DEFAULT_FAMILY_OUTPUT_DIR,
-) -> GeneratedFamilyPdf:
-    """Writes an I-130A PDF."""
-    final_template_path = template_path or DEFAULT_FAMILY_TEMPLATE_PATHS["i130a"]
-    if not final_template_path.exists():
-        raise ValueError(f"form_i130a PDF template not found: {final_template_path}")
-    template = read_blank_template(final_template_path)
-    payload = build_i130a_pdf_field_payload(values, set(template.field_names))
-    return _generate_family_pdf_from_payload(
-        case_id=case_id,
-        form_key="i130a",
-        payload=payload,
-        template_path=final_template_path,
-        output_path=output_path,
-        output_dir=output_dir,
-    )
-
-
-def generate_g1145_pdf(
-    *,
-    case_id: UUID,
-    values: dict[str, Any],
-    template_path: Path | None = None,
-    output_path: Path | None = None,
-    output_dir: Path = DEFAULT_FAMILY_OUTPUT_DIR,
-) -> GeneratedFamilyPdf:
-    """Writes a G-1145 PDF."""
-    final_template_path = template_path or DEFAULT_FAMILY_TEMPLATE_PATHS["g1145"]
-    if not final_template_path.exists():
-        raise ValueError(f"form_g1145 PDF template not found: {final_template_path}")
-    template = read_blank_template(final_template_path)
-    payload = build_g1145_pdf_field_payload(values, set(template.field_names))
     has_phone = any(
         value_is_answered(values.get(key)) for key, fields in G1145_TEXT_FIELD_MAP.items() if "MobilePhoneNumber[0]" in fields
     )
-    phone_left_blank = has_phone and "MobilePhoneNumber[0]" not in payload.text_values
-    return _generate_family_pdf_from_payload(
-        case_id=case_id,
-        form_key="g1145",
-        payload=payload,
-        template_path=final_template_path,
-        output_path=output_path,
-        output_dir=output_dir,
-        extra_warnings=(G1145_PHONE_LEFT_BLANK_WARNING,) if phone_left_blank else (),
+    if has_phone and "MobilePhoneNumber[0]" not in payload.text_values:
+        warnings.append(G1145_PHONE_LEFT_BLANK_WARNING)
+
+    return GeneratedFamilyPdf(
+        output_path=final_output_path,
+        field_count=len(payload.text_values),
+        missing_template_fields=payload.missing_template_fields,
+        warnings=warnings,
+        writer=writer,
     )

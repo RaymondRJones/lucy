@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import {
@@ -36,9 +36,22 @@ import {
   importFormFromCaseData,
   saveFormPage,
 } from "@/lib/api";
-import { Badge, LoadingState, YesNoControl, PageHeader, StatusMessage, buttonClass, cardClass, eyebrowClass } from "@/components/ui";
+import {
+  Badge,
+  LoadingState,
+  YesNoControl,
+  PageHeader,
+  StatusMessage,
+  buttonClass,
+  cardClass,
+  cx,
+  eyebrowClass,
+  questionInputClass,
+  textareaClass,
+} from "@/components/ui";
 import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import { forgetFormStatuses } from "@/lib/form-status";
+import { fieldValue, formatStatus } from "@/lib/format";
 import { useUnsavedChangesGuard } from "@/lib/unsaved-changes";
 import {
   manualFlagCountForPage,
@@ -47,13 +60,7 @@ import {
   normalizeManualQuestionFlags,
   type ManualQuestionFlags,
 } from "@/lib/manual-question-flags";
-import {
-  ensurePacketFormOption,
-  nextPacketFormOption,
-  packetFormHref,
-  packetFormsForIncluded,
-  type PacketFormFlowOption,
-} from "@/lib/packet-form-flow";
+import { ensurePacketFormOption, nextPacketFormOption, packetFormHref, packetFormsForIncluded } from "@/lib/packet-form-flow";
 import type {
   CaseSummary,
   FormFillPreview,
@@ -181,24 +188,9 @@ const I765_ADDRESS_GROUP_BY_QUESTION_ID = new Map(
   I765_ADDRESS_GROUPS.flatMap((group) => group.questionIds.map((questionId) => [questionId, group] as const)),
 );
 
-function classNames(...values: Array<string | false | null | undefined>) {
-  return values.filter(Boolean).join(" ");
-}
-
 function normalizeFormKey(value: string | null | undefined) {
   const normalized = (value || "i765").toLowerCase().replace("-", "");
   return SUPPORTED_FORMS.has(normalized) ? normalized : "i765";
-}
-
-function formatStatus(value: string) {
-  return value.replaceAll("_", " ");
-}
-
-function fieldValue(value: unknown) {
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  return "";
 }
 
 function normalizeUsStateCode(value: unknown) {
@@ -250,9 +242,9 @@ function hasMeaningfulValue(value: unknown): boolean {
   return true;
 }
 
-function normalizeInputValue(question: FormQuestion, rawValue: string | boolean | string[]) {
+function normalizeInputValue(question: FormQuestion, rawValue: string) {
   if (isPositiveIntegerQuestion(question)) {
-    const digits = String(rawValue).replace(/\D/g, "");
+    const digits = rawValue.replace(/\D/g, "");
     return digits ? Number(digits) : "";
   }
   if (question.answer_type === "number") {
@@ -279,10 +271,7 @@ function isChecked(value: unknown, option: string) {
 }
 
 function sourceLabel(source: FormIngestionState["answer_sources"][string] | undefined) {
-  if (!source) {
-    return null;
-  }
-  if (source.source_type === "user") {
+  if (!source || source.source_type === "user") {
     return null;
   }
   if (source.source_type === "case_intake") {
@@ -387,7 +376,7 @@ function QuestionControl({
         aria-label={question.label}
         value={stateCode || unknownState}
         onChange={(event) => onChange(event.target.value)}
-        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+        className={questionInputClass}
       >
         <option value="">Select</option>
         {unknownState ? <option value={unknownState}>{unknownState} (not a U.S. state)</option> : null}
@@ -409,7 +398,7 @@ function QuestionControl({
         pattern="[0-9]*"
         value={fieldValue(value).replace(/\D/g, "")}
         onChange={(event) => onChange(normalizeInputValue(question, event.target.value))}
-        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+        className={questionInputClass}
       />
     );
   }
@@ -429,7 +418,7 @@ function QuestionControl({
         value={fieldValue(value)}
         onChange={(event) => onChange(event.target.value)}
         rows={3}
-        className="w-full rounded-lg border border-line-strong bg-white px-3 py-2 text-sm leading-6 text-ink transition-colors hover:border-ink/40"
+        className={textareaClass}
       />
     );
   }
@@ -441,7 +430,7 @@ function QuestionControl({
       type={inputType}
       value={fieldValue(value)}
       onChange={(event) => onChange(normalizeInputValue(question, event.target.value))}
-      className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+      className={questionInputClass}
     />
   );
 }
@@ -461,14 +450,11 @@ export function FormIngestionWorkspace({
   // Missing answers are highlighted only on pages the user has saved or left, not on first view.
   const [attemptedPageIds, setAttemptedPageIds] = useState<Set<string>>(new Set());
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
-  const [answerSources, setAnswerSources] = useState<FormIngestionState["answer_sources"]>({});
   const [manualFlags, setManualFlags] = useState<ManualQuestionFlags>({});
-  const [flags, setFlags] = useState<FormFlag[]>([]);
+  const [savedState, setSavedState] = useState<FormIngestionState | null>(null);
   const [fillPreview, setFillPreview] = useState<FormFillPreview | null>(null);
   const [generatedPdf, setGeneratedPdf] = useState<FormPdfGenerateResponse | null>(null);
   const [prescreen, setPrescreen] = useState<PrescreenState | null>(null);
-  const [completionPct, setCompletionPct] = useState(0);
-  const [readiness, setReadiness] = useState("not_loaded");
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   // Answers stay locked until the saved ones have loaded, so a late reply cannot replace what was typed.
@@ -476,7 +462,6 @@ export function FormIngestionWorkspace({
   const isBusy = isPending || (Boolean(caseId) && !isSynced);
   const [loadedCaseStateKey, setLoadedCaseStateKey] = useState<string | null>(null);
   const autoSyncKeyRef = useRef<string | null>(null);
-  const canGeneratePdf = Boolean(questionnaire?.local_template_pdf);
 
   useEffect(() => {
     if (initialCaseId) {
@@ -488,16 +473,6 @@ export function FormIngestionWorkspace({
   }, [initialCaseId]);
 
   useEffect(() => {
-    setQuestionnaire(null);
-    setSelectedPageId("");
-    setAnswers({});
-    setAnswerSources({});
-    setManualFlags({});
-    setFlags([]);
-    setFillPreview(null);
-    setGeneratedPdf(null);
-    setCompletionPct(0);
-    setReadiness("not_loaded");
     getFormQuestionnaire(formKey)
       .then((payload) => {
         setQuestionnaire(payload);
@@ -521,12 +496,9 @@ export function FormIngestionWorkspace({
         if (cancelled) {
           return;
         }
+        setSavedState(state);
         setAnswers(state.answers);
-        setAnswerSources(state.answer_sources);
         setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
-        setFlags(state.evaluation.flags);
-        setCompletionPct(state.evaluation.completion_pct);
-        setReadiness(state.evaluation.readiness);
         return getFormFillPreview(caseId, formKey).then((preview) => {
           if (!cancelled) {
             setFillPreview(preview);
@@ -555,12 +527,9 @@ export function FormIngestionWorkspace({
           return;
         }
         forgetFormStatuses(caseId);
+        setSavedState(result.state);
         setAnswers(result.state.answers);
-        setAnswerSources(result.state.answer_sources);
         setManualFlags(normalizeManualQuestionFlags(result.state.manual_flags));
-        setFlags(result.state.evaluation.flags);
-        setCompletionPct(result.state.evaluation.completion_pct);
-        setReadiness(result.state.evaluation.readiness);
         getFormFillPreview(caseId, formKey)
           .then((preview) => setFillPreview(preview))
           .catch((error) => setMessage(error instanceof Error ? error.message : "Could not refresh form fill preview."));
@@ -581,56 +550,29 @@ export function FormIngestionWorkspace({
   useUnsavedChangesGuard(isDirty);
 
   function applyState(state: FormIngestionState) {
+    setSavedState(state);
     setAnswers(state.answers);
+    setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
     setIsDirty(false);
     if (caseId) {
       forgetFormStatuses(caseId);
-    }
-    setAnswerSources(state.answer_sources);
-    setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
-    setFlags(state.evaluation.flags);
-    setCompletionPct(state.evaluation.completion_pct);
-    setReadiness(state.evaluation.readiness);
-    if (caseId) {
       refreshPreview(caseId);
     }
   }
 
-  const selectedPage = useMemo<FormQuestionnairePage | null>(() => {
-    return questionnaire?.pages.find((page) => page.id === selectedPageId) ?? null;
-  }, [questionnaire, selectedPageId]);
-
-  const pageFlags = useMemo(() => {
-    if (!selectedPage) {
-      return [];
-    }
-    const questionIds = new Set(selectedPage.questions.map((question) => question.id));
-    return flags.filter((flag) => questionIds.has(flag.question_id));
-  }, [flags, selectedPage]);
-
-  const manualReviewItems = useMemo(() => manualFlagSummaries(questionnaire?.pages ?? [], manualFlags), [
-    manualFlags,
-    questionnaire,
-  ]);
-  const missingRequiredItems = useMemo(() => fillPreview?.missing_required ?? [], [fillPreview]);
-  const visibleMissingRequiredItems = useMemo(
-    () => missingRequiredItems.slice(0, MISSING_REQUIRED_DISPLAY_LIMIT),
-    [missingRequiredItems],
-  );
-  const hiddenMissingRequiredCount = Math.max(missingRequiredItems.length - visibleMissingRequiredItems.length, 0);
-  const missingRequiredQuestionIds = useMemo(
-    () => new Set(missingRequiredItems.map((item) => item.question_id)),
-    [missingRequiredItems],
-  );
-  const formFlowOptions = useMemo<PacketFormFlowOption[]>(() => {
-    return ensurePacketFormOption(packetFormsForIncluded(prescreen?.evaluation.included_forms), formKey);
-  }, [formKey, prescreen]);
-  const nextFormOption = useMemo(() => nextPacketFormOption(formFlowOptions, formKey), [formFlowOptions, formKey]);
+  const completionPct = savedState?.evaluation.completion_pct ?? 0;
+  const selectedPage = questionnaire?.pages.find((page) => page.id === selectedPageId) ?? null;
+  const pageQuestionIds = new Set(selectedPage?.questions.map((question) => question.id));
+  const pageFlags = savedState?.evaluation.flags.filter((flag) => pageQuestionIds.has(flag.question_id)) ?? [];
+  const manualReviewItems = manualFlagSummaries(questionnaire?.pages ?? [], manualFlags);
+  const missingRequiredItems = fillPreview?.missing_required ?? [];
+  const visibleMissingRequiredItems = missingRequiredItems.slice(0, MISSING_REQUIRED_DISPLAY_LIMIT);
+  const hiddenMissingRequiredCount = missingRequiredItems.length - visibleMissingRequiredItems.length;
+  const missingRequiredQuestionIds = new Set(missingRequiredItems.map((item) => item.question_id));
+  const formFlowOptions = ensurePacketFormOption(packetFormsForIncluded(prescreen?.evaluation.included_forms), formKey);
+  const nextFormOption = nextPacketFormOption(formFlowOptions, formKey);
   const isFormComplete = completionPct === 100 && !missingRequiredItems.length;
-  const selectedPageItems = useMemo(
-    () => (selectedPage ? buildQuestionDisplayItems(formKey, selectedPage) : []),
-    [formKey, selectedPage],
-  );
+  const selectedPageItems = selectedPage ? buildQuestionDisplayItems(formKey, selectedPage) : [];
 
   function updateAnswer(questionId: string, value: unknown) {
     setAnswers((current) => ({ ...current, [questionId]: value }));
@@ -739,7 +681,7 @@ export function FormIngestionWorkspace({
         flagged={Boolean(manualFlags[question.id])}
         plainLanguage={question.plain_language}
         meta={question.pdf_ref}
-        source={sourceLabel(answerSources[question.id])}
+        source={sourceLabel(savedState?.answer_sources[question.id])}
         actions={
           <>
             <ComeBackToggle flagged={Boolean(manualFlags[question.id])} onToggle={() => toggleManualFlag(question)} disabled={isPending} />
@@ -759,7 +701,7 @@ export function FormIngestionWorkspace({
     return (
       <fieldset
         key={group.id}
-        className={classNames(
+        className={cx(
           "grid gap-4 rounded-lg border bg-white p-4",
           missingCount ? "border-clay/40 shadow-[inset_3px_0_0_0_#a8522f]" : manualFlagCount ? "border-amber-300" : "border-line",
         )}
@@ -777,7 +719,7 @@ export function FormIngestionWorkspace({
 
         <div className="grid gap-x-4 gap-y-4 md:grid-cols-2">
           {questions.map((question) => (
-            <div key={question.id} className={classNames("grid content-start gap-1.5", question.answer_type === "boolean" ? "md:col-span-2" : "")}>
+            <div key={question.id} className={cx("grid content-start gap-1.5", question.answer_type === "boolean" ? "md:col-span-2" : "")}>
               <div className="flex items-start justify-between gap-2">
                 <span className="text-sm font-semibold leading-5 text-ink">
                   {question.label}
@@ -795,10 +737,10 @@ export function FormIngestionWorkspace({
                 </div>
               </div>
               <QuestionControl question={question} value={answers[question.id]} onChange={(value) => updateAnswer(question.id, value)} />
-              <span className={classNames("text-xs", showMissing(question.id) ? "font-semibold text-clay" : "text-muted")}>
+              <span className={cx("text-xs", showMissing(question.id) ? "font-semibold text-clay" : "text-muted")}>
                 {showMissing(question.id) ? "Required. " : ""}
                 {question.pdf_ref}
-                {sourceLabel(answerSources[question.id]) ? ` \u00b7 ${sourceLabel(answerSources[question.id])}` : ""}
+                {sourceLabel(savedState?.answer_sources[question.id]) ? ` \u00b7 ${sourceLabel(savedState?.answer_sources[question.id])}` : ""}
               </span>
             </div>
           ))}
@@ -836,7 +778,7 @@ export function FormIngestionWorkspace({
       return;
     }
     startTransition(async () => {
-      await generateFormPdf(caseId, formKey, { allow_incomplete: true })
+      await generateFormPdf(caseId, formKey)
         .then((result) => {
           setGeneratedPdf(result);
           setMessage(`Generated draft ${questionnaire?.form_code ?? "form"} PDF at ${result.generated_pdf}.`);
@@ -892,13 +834,8 @@ export function FormIngestionWorkspace({
                 </button>
               </div>
             </details>
-            <button
-              type="button"
-              onClick={generatePdf}
-              disabled={!caseId || isBusy || !canGeneratePdf}
-              className={buttonClass("secondary", "md")}
-            >
-              {canGeneratePdf ? "Preview draft PDF" : "PDF template pending"}
+            <button type="button" onClick={generatePdf} disabled={!caseId || isBusy} className={buttonClass("secondary", "md")}>
+              Preview draft PDF
             </button>
           </>
         }
@@ -919,7 +856,7 @@ export function FormIngestionWorkspace({
       ) : null}
 
 
-      {!caseId ? <CaseBar caseId="" onSelect={selectCase} disabled={isPending} /> : null}
+      {!caseId ? <CaseBar onSelect={selectCase} disabled={isPending} /> : null}
 
       <MissingAnswers
         items={visibleMissingRequiredItems}
@@ -941,7 +878,7 @@ export function FormIngestionWorkspace({
           selectedId={selectedPageId}
           onSelect={goToPage}
           completionPct={completionPct}
-          statusLabel={formatStatus(readiness)}
+          statusLabel={formatStatus(savedState?.evaluation.readiness ?? "not_loaded")}
           stats={
             fillPreview
               ? [
@@ -954,7 +891,7 @@ export function FormIngestionWorkspace({
           }
         />
 
-        <section id="form-page" aria-labelledby="form-page-heading" className={classNames(cardClass, "scroll-mt-24 p-5 md:p-6")}>
+        <section id="form-page" aria-labelledby="form-page-heading" className={cx(cardClass, "scroll-mt-24 p-5 md:p-6")}>
           {selectedPage ? (
             <>
               <div className="mb-5">
@@ -971,7 +908,7 @@ export function FormIngestionWorkspace({
               {pageFlags.length ? (
                 <div className="mb-5 grid gap-2">
                   {pageFlags.map((flag) => (
-                    <div key={`${flag.question_id}-${flag.code}`} className={classNames("rounded-lg border px-4 py-3 text-sm", flagTone(flag))}>
+                    <div key={`${flag.question_id}-${flag.code}`} className={cx("rounded-lg border px-4 py-3 text-sm", flagTone(flag))}>
                       <p className="font-semibold capitalize">{formatStatus(flag.code)}</p>
                       <p className="mt-1 leading-6">{flag.description}</p>
                     </div>

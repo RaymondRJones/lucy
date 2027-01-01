@@ -144,18 +144,8 @@ def _check_page(
         report.changes.append(MonitorFinding(kind, subject, url, expected, found))
 
 
-def _check_template(report: MonitorReport, fetch: Fetch, template: Path) -> None:
-    report.checked += 1
-    url = USCIS_FORMS_PDF_URL.format(name=template.name)
-    try:
-        live = fetch(url)
-    except (OSError, HTTPException) as exc:
-        report.unreadable.append(MonitorFinding("template", template.name, url, None, f"Could not fetch: {exc}"))
-        return
-    stored_hash = hashlib.sha256(template.read_bytes()).hexdigest()
-    live_hash = hashlib.sha256(live).hexdigest()
-    if stored_hash != live_hash:
-        report.changes.append(MonitorFinding("template", template.name, url, stored_hash[:12], live_hash[:12]))
+def _short_hash(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()[:12]
 
 
 def check_uscis_updates(fetch: Fetch = fetch_url, templates_dir: Path = BLANK_FORMS_DIR) -> MonitorReport:
@@ -184,7 +174,8 @@ def check_uscis_updates(fetch: Fetch = fetch_url, templates_dir: Path = BLANK_FO
         FILING_FEES_SOURCE_LAST_REVIEWED,
     )
     for template in sorted(templates_dir.glob("*.pdf")):
-        _check_template(report, fetch, template)
+        url = USCIS_FORMS_PDF_URL.format(name=template.name)
+        _check_page(report, fetch, _short_hash, "template", template.name, url, _short_hash(template.read_bytes()))
     return report
 
 

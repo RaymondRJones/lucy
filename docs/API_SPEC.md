@@ -238,17 +238,7 @@ Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address an
 
 - The upload workflow intentionally mimics a future signed-URL architecture while staying local for MVP development.
 - Upload metadata may satisfy more than one checklist code when one document legitimately covers multiple requirements, such as a combined `I-130`/`I-130A` packet or a translated civil record that also satisfies translation certification.
-- The QA layer now cross-references extracted fields from core uploads, prioritizing authoritative forms by field so shared facts such as names, marriage dates, status details, and current addresses can be compared across the packet.
-- QA also compares selected saved intake facts against uploaded document fields and flags likely incomplete five-year address history when a recent current-address start date is present without prior address history.
-- The frontend now combines `/cases/{case_id}/checklist`, `/cases/{case_id}/uploads`, and `/content/uscis-requirements` to render form-by-form packet milestones.
 - Fee and form-edition endpoints are seed content only and should be wired to admin-maintained official references before production use.
-- I-485 ingestion answers are stored as namespaced intake steps rather than first-class tables in the MVP. The projection step maps fields with explicit question-level `db_path` metadata and enriches equivalent field-name variants for smart defaults, such as current-address city/state/ZIP, arrival place/city/state, SSN, and biographic fields.
 - I-485 question maps include `plain_language`, `deep_explanation`, and `teaching_source` metadata for UI help. The helper copy is a plain-English explanation tied to official USCIS Form I-485 sources, and it does not replace applicant review of the current USCIS instructions.
-- I-485 repeatable sections such as prior addresses and five-year employment/school/unemployment history are returned with structured `entry_fields`, `form_entry_limit`, and Part 14 overflow metadata so the UI can collect reviewable entries instead of freeform text blobs.
 - I-485 PDF imports store answer provenance per question so extracted values can be reviewed before relying on them for form-fill behavior.
 - I-485 PDF generation writes local review drafts to `storage/generated/`; incomplete or unmapped answers remain review warnings and should not be treated as filing-ready output.
-- Filing validation is non-persistent in the MVP: it reads current DB records, source-dated content, saved I-485 answers,
-  and blank PDF field names, then returns structured issues without replacing the packet QA readiness score.
-- I-765, I-131, and I-864 supplemental ingestion reuse the isolated-answer pattern and write local review drafts to `storage/generated/` from editable templates in `blank-immigration-documents/`.
-- I-130 and I-130A now use the same supplemental ingestion route family when the prescreen says the spouse petition has not been filed yet.
-- G-1450 generation can be run from the UI or local CLI. The UI path sends card details for the generation request only and reuses the same backend fee/checklist logic as the JSON-based CLI path.

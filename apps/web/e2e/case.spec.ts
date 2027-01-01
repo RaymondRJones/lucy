@@ -27,7 +27,7 @@ test("review says a complete case is ready and lists what an unfinished one is m
 
   const unfinishedId = await createEmptyCase(request, "Unfinished Example");
   await page.goto(`/review?caseId=${unfinishedId}`);
-  await expect(page.getByRole("heading", { level: 2, name: /^(Not ready|Needs your attention)/ })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: /^Not ready to print/ })).toBeVisible();
   await expect(page.getByRole("link", { name: /^Continue to print packet/ })).toHaveCount(0);
   const openItems = page.getByRole("region", { name: "Open items" });
   await expect(openItems.getByText("The review checks have not run yet")).toBeVisible();

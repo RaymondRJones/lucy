@@ -15,21 +15,6 @@ I130_ALREADY_FILED_STATUSES = {"pending", "approved", "filed"}
 
 
 class PrescreenConditionMatcher:
-    def scalar_matches(self, actual: Any, expected: Any) -> bool:
-        if isinstance(expected, list):
-            return actual in expected
-        if isinstance(expected, dict):
-            if "in" in expected:
-                return actual in expected["in"]
-            if "not" in expected:
-                return actual != expected["not"]
-            if "equals" in expected:
-                return actual == expected["equals"]
-        return actual == expected
-
-    def matches_visibility(self, actual: Any, expected: Any) -> bool:
-        return self.scalar_matches(actual, expected)
-
     def risk_matches(self, value: Any, flag_when: Any) -> bool:
         if flag_when is None or not value_is_answered(value):
             return False
@@ -42,8 +27,6 @@ class PrescreenConditionMatcher:
                 return value in flag_when["in"]
             if "not" in flag_when:
                 return value != flag_when["not"]
-            if "equals" in flag_when:
-                return value == flag_when["equals"]
             if "contains_any" in flag_when and isinstance(value, list):
                 return bool(set(value).intersection(set(flag_when["contains_any"])))
             if "field_equals" in flag_when:
@@ -100,7 +83,7 @@ class PrescreenQuestionRule:
     def _is_visible(self, answers: dict[str, Any]) -> bool:
         visible_when = self.question.get("visible_when") or {}
         return all(
-            self._matcher.matches_visibility(answers.get(key), expected)
+            answers.get(key) in expected if isinstance(expected, list) else answers.get(key) == expected
             for key, expected in visible_when.items()
         )
 
@@ -134,17 +117,12 @@ class PrescreenQuestionRule:
     def _build_flag(self, rule: dict[str, Any] | None = None) -> dict[str, Any]:
         rule = rule or {}
         return {
-            "code": rule.get("code") or self.question.get("flag_code") or self.question["id"],
-            "severity": rule.get("severity") or self.question.get("flag_severity") or "important",
-            "category": rule.get("category") or self.question.get("flag_category") or "outside_happy_path",
+            "code": rule.get("code") or self.question["flag_code"],
+            "severity": rule.get("severity") or self.question["flag_severity"],
+            "category": rule.get("category") or self.question["flag_category"],
             "question_id": self.question["id"],
-            "title": rule.get("title") or self.question.get("flag_title") or "Answer is outside the standard path",
-            "description": rule.get("description")
-            or self.question.get("flag_description")
-            or (
-                f"The answer to '{self.question['label']}' does not match the standard U.S.-citizen-spouse, "
-                "foreign-spouse-inside-the-United-States path Lucy is designed to handle."
-            ),
+            "title": rule.get("title") or self.question["flag_title"],
+            "description": rule.get("description") or self.question["flag_description"],
         }
 
 

@@ -15,30 +15,13 @@ def template_field_names(path: Path) -> set[str]:
     return reader_field_names(PdfReader(path))
 
 
-def pdf_field_values(path: Path) -> dict[str, set[str]]:
+def pdf_field_values(path: Path, key: str = "/V") -> dict[str, set[str]]:
     values: dict[str, set[str]] = {}
     reader = PdfReader(path)
     for page in reader.pages:
         for annotation_ref in page.get("/Annots") or []:
             annotation = annotation_ref.get_object()
-            raw_value = annotation.get("/V")
-            value = "" if raw_value is None else str(raw_value)
-            field_name = annotation.get("/T")
-            full_name = annotation_full_name(annotation)
-            if field_name:
-                values.setdefault(str(field_name), set()).add(value)
-            if full_name:
-                values.setdefault(full_name, set()).add(value)
-    return values
-
-
-def pdf_field_appearance_states(path: Path) -> dict[str, set[str]]:
-    values: dict[str, set[str]] = {}
-    reader = PdfReader(path)
-    for page in reader.pages:
-        for annotation_ref in page.get("/Annots") or []:
-            annotation = annotation_ref.get_object()
-            raw_value = annotation.get("/AS")
+            raw_value = annotation.get(key)
             value = "" if raw_value is None else str(raw_value)
             field_name = annotation.get("/T")
             full_name = annotation_full_name(annotation)
@@ -62,7 +45,7 @@ def assert_pdf_field_values(
     checkbox_values: Mapping[str, str],
 ) -> None:
     actual = pdf_field_values(path)
-    appearances = pdf_field_appearance_states(path)
+    appearances = pdf_field_values(path, key="/AS")
     expected = {**dict(text_values), **dict(checkbox_values)}
     missing = sorted(field_name for field_name in expected if field_name not in actual)
     mismatched = {

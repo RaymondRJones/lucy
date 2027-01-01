@@ -112,8 +112,6 @@ def _check_g1145_contact_details(
 
 
 class G1145FilingValidator:
-    form_code = "form_g1145"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = get_merged_case_intake(session, case_id)
         template_fields, template_error = inspect_template_fields(template_path)

@@ -13,10 +13,12 @@ from uuid import UUID
 
 from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, BooleanObject, DictionaryObject, NameObject
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.content.fee_schedule import G1450_FORM_FEES, G1450_PAYMENT_NOTE
 from app.models.entities import CaseChecklistItem, CaseRecord
+from app.schemas.common import G1450PaymentOptionRead
+from app.services.checklist import checklist_items
 from app.services.intake import get_merged_case_intake
 from app.services.pdf_fields import (
     add_unit_fields,
@@ -57,23 +59,9 @@ class GeneratedG1450:
     output_path: Path
     authorized_amount: str
     template_path: Path
-    source_json_path: Path | None = None
     checklist_code: str | None = None
     form_code: str | None = None
     filing_category: str | None = None
-
-
-@dataclass(frozen=True)
-class G1450PaymentOption:
-    checklist_code: str
-    form_code: str
-    label: str
-    filing_category: str
-    paper_fee: str
-    source_url: str
-    verified_on: str
-    source_edition: str
-    is_payable: bool
 
 
 @dataclass(frozen=True)
@@ -110,10 +98,9 @@ def _format_amount(value: Any) -> str:
 
 def _parse_amount(value: Any) -> Decimal:
     try:
-        amount = Decimal(str(value).replace("$", "").replace(",", "").strip())
-    except (InvalidOperation, AttributeError) as exc:
+        return Decimal(str(value).replace("$", "").replace(",", "").strip())
+    except InvalidOperation as exc:
         raise ValueError("authorized_amount must be a valid dollar amount.") from exc
-    return amount
 
 
 def whole_dollar_amount(value: Any) -> str:
@@ -126,7 +113,7 @@ def whole_dollar_amount(value: Any) -> str:
 
 def split_name(full_name: str) -> tuple[str, str, str]:
     """Returns a full name split into its parts."""
-    parts = [part for part in full_name.strip().split() if part]
+    parts = full_name.split()
     if not parts:
         return "", "", ""
     if len(parts) == 1:
@@ -188,7 +175,6 @@ def _payload_with_case_requestor_name(
         return updated
     updated["applicant_name"] = requestor_name
     updated["applicant_name_parts"] = requestor_parts
-    updated.pop("signature_name", None)
     return updated
 
 
@@ -297,9 +283,6 @@ def generate_g1450_pdf(
     template_path: Path,
     output_path: Path,
     amount_override: str | None = None,
-    checklist_code: str | None = None,
-    form_code: str | None = None,
-    filing_category: str | None = None,
 ) -> GeneratedG1450:
     """Writes a G-1450 from a local JSON file."""
     payload = load_card_payload(card_json_path)
@@ -308,10 +291,6 @@ def generate_g1450_pdf(
         template_path=template_path,
         output_path=output_path,
         amount_override=amount_override,
-        source_json_path=card_json_path,
-        checklist_code=checklist_code,
-        form_code=form_code,
-        filing_category=filing_category,
     )
 
 
@@ -321,7 +300,6 @@ def generate_g1450_pdf_from_payload(
     template_path: Path,
     output_path: Path,
     amount_override: str | None = None,
-    source_json_path: Path | None = None,
     checklist_code: str | None = None,
     form_code: str | None = None,
     filing_category: str | None = None,
@@ -399,45 +377,31 @@ def generate_g1450_pdf_from_payload(
         output_path=output_path,
         authorized_amount=amount,
         template_path=template_path,
-        source_json_path=source_json_path,
         checklist_code=checklist_code,
         form_code=form_code,
         filing_category=filing_category,
     )
 
 
-def _case_or_error(session: Session, case_id: UUID) -> CaseRecord:
-    case = session.get(CaseRecord, case_id)
-    if not case:
-        raise ValueError(f"Case not found: {case_id}")
-    return case
-
-
 def payable_checklist_items(session: Session, case_id: UUID) -> list[CaseChecklistItem]:
     """Returns a case's checklist items that carry a fee."""
-    _case_or_error(session, case_id)
-    items = list(
-        session.exec(
-            select(CaseChecklistItem)
-            .where(CaseChecklistItem.case_id == case_id)
-            .order_by(CaseChecklistItem.sort_order.asc())
-        )
-    )
+    if not session.get(CaseRecord, case_id):
+        raise ValueError(f"Case not found: {case_id}")
     return [
         item
-        for item in items
+        for item in checklist_items(session, case_id)
         if item.code in G1450_FORM_FEES and item.applicability != "not_applicable"
     ]
 
 
-def get_case_g1450_payment_options(session: Session, case_id: UUID) -> list[G1450PaymentOption]:
+def get_case_g1450_payment_options(session: Session, case_id: UUID) -> list[G1450PaymentOptionRead]:
     """Returns the fees a case can pay and their amounts."""
     return [_payment_option_for_item(item) for item in payable_checklist_items(session, case_id)]
 
 
-def _payment_option_for_item(item: CaseChecklistItem) -> G1450PaymentOption:
+def _payment_option_for_item(item: CaseChecklistItem) -> G1450PaymentOptionRead:
     fee = G1450_FORM_FEES[item.code]
-    return G1450PaymentOption(
+    return G1450PaymentOptionRead(
         checklist_code=item.code,
         form_code=fee["form_code"],
         label=fee["label"],
@@ -457,7 +421,6 @@ def generate_case_g1450_packet(
     card_json_path: Path,
     template_path: Path,
     output_dir: Path,
-    selected_checklist_codes: list[str] | None = None,
 ) -> G1450PacketPlan:
     """Writes a case's G-1450 forms from a local JSON file."""
     payload = load_card_payload(card_json_path)
@@ -467,8 +430,6 @@ def generate_case_g1450_packet(
         payload=payload,
         template_path=template_path,
         output_dir=output_dir,
-        selected_checklist_codes=selected_checklist_codes,
-        source_json_path=card_json_path,
     )
 
 
@@ -480,7 +441,6 @@ def generate_case_g1450_packet_from_payload(
     template_path: Path,
     output_dir: Path,
     selected_checklist_codes: list[str] | None = None,
-    source_json_path: Path | None = None,
 ) -> G1450PacketPlan:
     """Writes a case's G-1450 forms from payment details."""
     return generate_case_payment_packet(
@@ -490,7 +450,6 @@ def generate_case_g1450_packet_from_payload(
         template_path=template_path,
         output_dir=output_dir,
         selected_checklist_codes=selected_checklist_codes,
-        source_json_path=source_json_path,
         generate_form=generate_g1450_pdf_from_payload,
         filename_suffix="g-1450",
     )
@@ -506,7 +465,6 @@ def generate_case_payment_packet(
     selected_checklist_codes: list[str] | None,
     generate_form: Callable[..., GeneratedG1450],
     filename_suffix: str,
-    source_json_path: Path | None = None,
 ) -> G1450PacketPlan:
     """Writes payment forms for the selected fees."""
     items = payable_checklist_items(session, case_id)
@@ -553,7 +511,6 @@ def generate_case_payment_packet(
                 template_path=template_path,
                 output_path=output_dir / filename,
                 amount_override=amount,
-                source_json_path=source_json_path,
                 checklist_code=item.code,
                 form_code=fee["form_code"],
                 filing_category=fee["filing_category"],

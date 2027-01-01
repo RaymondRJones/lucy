@@ -1,14 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { CaseSelector } from "@/components/case-selector";
-import { Badge, Card, Notice, PageHeader, ProgressBar, SectionHeader, StatusMessage, buttonClass } from "@/components/ui";
+import { Badge, Card, Notice, PageHeader, ProgressBar, SectionHeader, StatusMessage, buttonClass, cx } from "@/components/ui";
 import { getChecklist, getG1450PaymentOptions, getUscisRequirements, listCases, listUploads, updateChecklistItem } from "@/lib/api";
-import { getSatisfiedChecklistCodes, isEvidenceItem } from "@/lib/evidence";
+import { DONE_STATUSES, getSatisfiedChecklistCodes, isEvidenceItem } from "@/lib/evidence";
 import { CASE_NOT_FOUND_MESSAGE, getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
+import { formatStatus } from "@/lib/format";
+import { PACKET_FORM_FLOW } from "@/lib/packet-form-flow";
 import type {
   CaseSummary,
   ChecklistItem,
@@ -18,27 +20,12 @@ import type {
 } from "@/lib/types";
 
 const FORM_FILTERS = [
-  { code: "form_i130", label: "I-130" },
-  { code: "form_i130a", label: "I-130A" },
-  { code: "form_i485", label: "I-485" },
-  { code: "form_i864", label: "I-864" },
-  { code: "form_i765", label: "I-765" },
-  { code: "form_i131", label: "I-131" },
+  ...PACKET_FORM_FLOW.map((option) => ({ code: option.formCode, label: option.label })),
   { code: "form_g1145", label: "G-1145" },
 ];
 
 // Left out when the packet does not include them. Anything else they ask for is also listed under I-485.
 const OPTIONAL_FORM_CODES = new Set(["form_i765", "form_i131"]);
-
-const DONE_STATUSES = new Set<ChecklistWorkflowStatus>(["uploaded", "almost_done", "approved", "complete"]);
-
-function classNames(...values: Array<string | false | null | undefined>) {
-  return values.filter(Boolean).join(" ");
-}
-
-function formatStatus(value: string) {
-  return value.replaceAll("_", " ");
-}
 
 function isDone(item?: ChecklistItem) {
   return item ? DONE_STATUSES.has(item.completion_status) : false;
@@ -59,9 +46,7 @@ export function ManageTasksWorkspace() {
 
     async function load() {
       try {
-        const searchParams = new URLSearchParams(window.location.search);
-        const explicitCaseId = searchParams.get("caseId");
-        const savedCaseId = explicitCaseId || getSavedCaseId();
+        const savedCaseId = new URLSearchParams(window.location.search).get("caseId") || getSavedCaseId();
         const [cases, loadedRequirements] = await Promise.all([listCases(), getUscisRequirements()]);
         const activeCase = cases.find((entry) => entry.id === savedCaseId) ?? null;
 
@@ -104,31 +89,27 @@ export function ManageTasksWorkspace() {
     };
   }, []);
 
-  const checklistByCode = useMemo(() => {
-    return Object.fromEntries(checklist.map((item) => [item.code, item] as const));
-  }, [checklist]);
+  const checklistByCode = Object.fromEntries(checklist.map((item) => [item.code, item] as const));
 
-  const formPlans = useMemo(() => {
-    return (requirements?.forms ?? [])
-      .filter((form) => FORM_FILTERS.some((filter) => filter.code === form.code))
-      .filter((form) => !(OPTIONAL_FORM_CODES.has(form.code) && checklistByCode[form.code]?.applicability === "not_applicable"))
-      .map((form) => {
-        const tasks = form.initial_evidence
-          .map((entry) => ({
-            ...entry,
-            item: checklistByCode[entry.checklist_code],
-          }))
-          .filter((entry) => entry.item?.applicability !== "not_applicable");
-        const requiredTasks = tasks.filter((task) => (task.item?.applicability ?? task.necessity) === "required");
-        const doneRequired = requiredTasks.filter((task) => isDone(task.item)).length;
-        return {
-          ...form,
-          tasks,
-          requiredCount: requiredTasks.length,
-          doneRequired,
-        };
-      });
-  }, [checklistByCode, requirements]);
+  const formPlans = (requirements?.forms ?? [])
+    .filter((form) => FORM_FILTERS.some((filter) => filter.code === form.code))
+    .filter((form) => !(OPTIONAL_FORM_CODES.has(form.code) && checklistByCode[form.code]?.applicability === "not_applicable"))
+    .map((form) => {
+      const tasks = form.initial_evidence
+        .map((entry) => ({
+          ...entry,
+          item: checklistByCode[entry.checklist_code],
+        }))
+        .filter((entry) => entry.item?.applicability !== "not_applicable");
+      const requiredTasks = tasks.filter((task) => (task.item?.applicability ?? task.necessity) === "required");
+      const doneRequired = requiredTasks.filter((task) => isDone(task.item)).length;
+      return {
+        ...form,
+        tasks,
+        requiredCount: requiredTasks.length,
+        doneRequired,
+      };
+    });
 
   const selectedPlan =
     formPlans.find((plan) => plan.code === selectedForm) || formPlans[0] || null;
@@ -264,7 +245,7 @@ export function ManageTasksWorkspace() {
                     role="tab"
                     aria-selected={isSelected}
                     onClick={() => setSelectedForm(form.code)}
-                    className={classNames(
+                    className={cx(
                       "flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors",
                       isSelected ? "bg-pine-soft text-pine-strong" : "text-ink hover:bg-paper",
                     )}
@@ -310,7 +291,7 @@ export function ManageTasksWorkspace() {
                     return (
                       <li key={`${selectedPlan.code}-${task.checklist_code}`}>
                         <label
-                          className={classNames(
+                          className={cx(
                             "grid cursor-pointer grid-cols-[auto_1fr] items-start gap-3 px-4 py-3.5 transition-colors hover:bg-paper",
                             !task.item || isPending ? "cursor-not-allowed" : "",
                           )}

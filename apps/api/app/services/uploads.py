@@ -27,6 +27,18 @@ def upload_path(upload: UploadedDocument) -> Path | None:
     return path if path.is_relative_to(upload_dir) else None
 
 
+def confirmed_uploads(session: Session, case_id: UUID) -> list[UploadedDocument]:
+    """Returns a case's confirmed uploads."""
+    return list(
+        session.exec(
+            select(UploadedDocument).where(
+                UploadedDocument.case_id == case_id,
+                UploadedDocument.upload_status == "confirmed",
+            )
+        )
+    )
+
+
 def remove_files(paths: list[Path]) -> list[str]:
     """Deletes files and returns the ones that could not be, such as a PDF open in another program."""
     kept: list[str] = []

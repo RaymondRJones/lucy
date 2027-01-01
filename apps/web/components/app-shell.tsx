@@ -11,7 +11,7 @@ import { loadFormStatuses, useFormStatusVersion, type FormStatuses } from "@/lib
 import { clearSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import type { CaseSummary } from "@/lib/types";
 
-export type WorkflowStep = "prescreen" | "forms" | "checklist" | "review" | "packet";
+type WorkflowStep = "prescreen" | "forms" | "checklist" | "review" | "packet";
 type StepStatus = { state: "done" | "attention" | "progress"; note: string };
 type StepStatuses = Partial<Record<WorkflowStep, StepStatus>>;
 
@@ -24,18 +24,11 @@ const STEPS: Array<{ id: WorkflowStep; label: string; href: string }> = [
   { id: "packet", label: "Print packet", href: "/packet-assembly" },
 ];
 
-function withCase(href: string, caseId?: string | null) {
-  if (!caseId) {
-    return href;
-  }
-  const separator = href.includes("?") ? "&" : "?";
-  return `${href}${separator}caseId=${encodeURIComponent(caseId)}`;
+export function withCase(href: string, caseId?: string | null) {
+  return caseId ? `${href}?caseId=${encodeURIComponent(caseId)}` : href;
 }
 
-function readinessTone(label?: string | null) {
-  if (!label) {
-    return "neutral" as const;
-  }
+function readinessTone(label: string) {
   if (label.startsWith("Ready to print")) {
     return "success" as const;
   }

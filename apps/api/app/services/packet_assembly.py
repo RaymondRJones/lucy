@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from io import BytesIO
 import json
 from pathlib import Path
@@ -26,7 +25,6 @@ from app.content.packet_ordering import (
     I130_SECTION_UPLOAD_CODES,
     I131_SECTION_UPLOAD_CODES,
     I485_PACKET_EXCLUDED_UPLOAD_CODES,
-    I485_PACKET_GENERATED_FORMS,
     I485_PACKET_PAYMENT_CHECKLIST_ORDER,
     I485_PACKET_PAYMENT_UPLOAD_CODES,
     I485_PACKET_UPLOAD_ORDER,
@@ -55,7 +53,6 @@ from app.services.upload_links import satisfied_checklist_codes_for_upload
 from app.services.uploads import locked_file_message, upload_path
 
 PACKET_OUTPUT_DIR = settings.generated_dir
-DEFAULT_PACKET_FORMS = I485_PACKET_GENERATED_FORMS
 GENERIC_FORM_WARNINGS = {
     "Review every generated value against the source documents before filing.",
     "The generated PDF is not legal advice and must be printed, reviewed, and signed in ink where required.",
@@ -64,16 +61,7 @@ PAYMENT_SOURCE_TYPE = "generated_payment_form"
 PAYMENT_DETAILS_WARNING = (
     "This packet PDF contains full card or bank details. After you print it, delete the payment files from this computer."
 )
-COVER_LETTER_FORM_ITEMS = {
-    "g1145": "E-Notification of Application/Petition Acceptance",
-    "i485": "Completed and signed Form I-485",
-    "i864": "Completed and signed Form I-864",
-    "i765": "Completed and signed Form I-765",
-    "i131": "Completed and signed Form I-131",
-    "i130": "Completed and signed Form I-130",
-    "i130a": "Completed and signed Form I-130A",
-}
-COVER_LETTER_UPLOAD_ITEMS = {
+COVER_LETTER_ITEMS = {
     "form_g1145": "E-Notification of Application/Petition Acceptance",
     "form_i485": "Completed and signed Form I-485",
     "beneficiary_passport_photos": "2 passport-style photos of applicant",
@@ -103,12 +91,6 @@ COVER_LETTER_UPLOAD_ITEMS = {
     "form_i130a": "Completed and signed Form I-130A",
     "petitioner_passport_photos": "2 passport-style photos of petitioner",
     "petitioner_citizenship_proof": "Proof of petitioner's U.S. citizenship",
-}
-COVER_LETTER_PAYMENT_FEE_ITEMS = {
-    "form_i130": "Form I-130 filing fee",
-    "form_i485": "Form I-485 filing fee",
-    "form_i765": "Form I-765 filing fee",
-    "form_i131": "Form I-131 filing fee",
 }
 I485_BONA_FIDE_CODES = {
     "joint_bank_statement",
@@ -352,9 +334,6 @@ def _normalize_pdf_for_merge(source_path: Path, output_dir: Path) -> Path:
         raise ValueError(detail)
     if normalized_path.exists():
         return normalized_path
-    alternate_path = normalized_path.with_suffix("")
-    if alternate_path.exists():
-        return alternate_path
     raise ValueError("PDF normalization did not produce a readable file")
 
 
@@ -374,35 +353,28 @@ def _relevant_form_warnings(label: str, warnings: list[str]) -> list[str]:
 
 
 def _write_manifest(
+    result: PacketAssemblyResult,
     *,
-    case_id: UUID,
-    output_path: Path,
-    manifest_path: Path,
-    generated_at: datetime,
     selected_location: str | None,
     selected_carrier: str,
     include_supporting_evidence: bool,
-    total_page_count: int,
-    included_documents: list[dict[str, Any]],
-    skipped_documents: list[dict[str, Any]],
-    warnings: list[str],
-    mailing_recommendation: dict[str, Any] | None,
-) -> dict[str, Any]:
+) -> None:
+    mailing_recommendation = result.mailing_recommendation
     manifest = {
-        "case_id": str(case_id),
-        "generated_at": generated_at.isoformat(),
-        "generated_pdf": str(output_path),
-        "generated_pdf_filename": output_path.name,
-        "manifest_filename": manifest_path.name,
+        "case_id": str(result.case_id),
+        "generated_at": utcnow().isoformat(),
+        "generated_pdf": str(result.output_path),
+        "generated_pdf_filename": result.output_path.name,
+        "manifest_filename": result.manifest_path.name,
         "selected_location": selected_location,
         "selected_carrier": mailing_recommendation["carrier"] if mailing_recommendation else selected_carrier,
         "include_supporting_evidence": include_supporting_evidence,
-        "total_page_count": total_page_count,
-        "included_document_count": len(included_documents),
-        "skipped_document_count": len(skipped_documents),
-        "included_documents": included_documents,
-        "skipped_documents": skipped_documents,
-        "warnings": warnings,
+        "total_page_count": result.total_page_count,
+        "included_document_count": len(result.included_documents),
+        "skipped_document_count": len(result.skipped_documents),
+        "included_documents": result.included_documents,
+        "skipped_documents": result.skipped_documents,
+        "warnings": result.warnings,
         "mailing_recommendation": mailing_recommendation,
         "lockbox_source_last_reviewed": (
             mailing_recommendation["source_last_reviewed"] if mailing_recommendation else None
@@ -413,10 +385,9 @@ def _write_manifest(
         "packet_assembly_guidance_sources": PACKET_ASSEMBLY_GUIDANCE_SOURCES,
         "scanner_friendly_printing_guidance": SCANNER_FRIENDLY_PRINTING_GUIDANCE,
     }
-    with manifest_path.open("w", encoding="utf-8") as handle:
+    with result.manifest_path.open("w", encoding="utf-8") as handle:
         json.dump(manifest, handle, indent=2)
         handle.write("\n")
-    return manifest
 
 
 def _has_answered_form_state(session: Session, case_id: UUID, form_key: str) -> bool:
@@ -485,51 +456,20 @@ def _generate_packet_form(
     raise ValueError(f"Unsupported packet form: {form_key}")
 
 
-def _confirmed_uploads(
+def _uploads_in_packet_order(
     session: Session,
     case_id: UUID,
     include_upload_ids: list[UUID] | None,
 ) -> list[UploadedDocument]:
-    statement = (
+    uploads = session.exec(
         select(UploadedDocument)
-        .where(
-            UploadedDocument.case_id == case_id,
-            UploadedDocument.upload_status == "confirmed",
-        )
+        .where(UploadedDocument.case_id == case_id)
         .order_by(UploadedDocument.created_at.asc())
     )
-    uploads = list(session.exec(statement))
-    if include_upload_ids is None:
-        return uploads
-    include_set = set(include_upload_ids)
-    return [upload for upload in uploads if upload.id in include_set]
-
-
-def _incomplete_uploads(
-    session: Session,
-    case_id: UUID,
-    include_upload_ids: list[UUID] | None,
-) -> list[UploadedDocument]:
-    statement = (
-        select(UploadedDocument)
-        .where(
-            UploadedDocument.case_id == case_id,
-            UploadedDocument.upload_status != "confirmed",
-        )
-        .order_by(UploadedDocument.created_at.asc())
+    return sorted(
+        (upload for upload in uploads if include_upload_ids is None or upload.id in include_upload_ids),
+        key=lambda upload: (I485_PACKET_UPLOAD_ORDER.get(upload.checklist_item_code or "", 9000), upload.created_at),
     )
-    uploads = list(session.exec(statement))
-    if include_upload_ids is None:
-        return uploads
-    include_set = set(include_upload_ids)
-    return [upload for upload in uploads if upload.id in include_set]
-
-
-def _parse_fee_amount(checklist_code: str) -> Decimal:
-    try:
-        return Decimal(str(G1450_FORM_FEES[checklist_code]["paper_fee"]))
-    except (KeyError, InvalidOperation) as exc:
-        raise ValueError(f"Missing local fee metadata for {checklist_code}.") from exc
 
 
 def _i485_payment_items(session: Session, case_id: UUID, concurrent_i130: bool = False) -> list[CaseChecklistItem]:
@@ -539,14 +479,9 @@ def _i485_payment_items(session: Session, case_id: UUID, concurrent_i130: bool =
         for item in payable_checklist_items(session, case_id)
         if item.code in payment_order
         and (concurrent_i130 or item.code != "form_i130")
-        and _parse_fee_amount(item.code) > 0
+        and Decimal(G1450_FORM_FEES[item.code]["paper_fee"]) > 0
     ]
     return sorted(items, key=lambda item: payment_order[item.code])
-
-
-def _payment_filename(case_id: UUID, checklist_code: str) -> str:
-    form_code = G1450_FORM_FEES[checklist_code]["form_code"]
-    return f"{case_id}-{form_code.lower()}-g-1450.pdf"
 
 
 def _payment_label(checklist_code: str, payment_form: str = "G-1450") -> str:
@@ -697,14 +632,6 @@ def _append_payment_forms(
             writer=writer,
         )
     warnings.append(PAYMENT_DETAILS_WARNING)
-
-
-def _upload_sort_key(upload: UploadedDocument) -> tuple[int, datetime]:
-    created_at = upload.created_at or datetime.min.replace(tzinfo=UTC)
-    return (
-        I485_PACKET_UPLOAD_ORDER.get(upload.checklist_item_code or "", 9000),
-        created_at,
-    )
 
 
 def _upload_label(upload: UploadedDocument, checklist_by_code: dict[str, CaseChecklistItem]) -> str:
@@ -886,28 +813,13 @@ def _append_upload_document(
 
 def _cover_letter_item(document: dict[str, Any]) -> str | None:
     if document.get("source_type") == "generated_form":
-        return COVER_LETTER_FORM_ITEMS.get(document.get("form_key") or "")
-    checklist_code = document.get("checklist_item_code") or ""
-    return COVER_LETTER_UPLOAD_ITEMS.get(checklist_code)
-
-
-def _add_cover_letter_item(
-    section_payload: dict[str, Any],
-    seen_items: dict[str, set[str]],
-    item: str | dict[str, Any],
-) -> None:
-    section_label = section_payload["label"]
-    item_key = item["label"] if isinstance(item, dict) else item
-    if item_key in seen_items.setdefault(section_label, set()):
-        return
-    section_payload["items"].append(item)
-    seen_items[section_label].add(item_key)
+        return COVER_LETTER_ITEMS.get(f"form_{document['form_key']}")
+    return COVER_LETTER_ITEMS.get(document.get("checklist_item_code") or "")
 
 
 def _cover_letter_sections(included_documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     sections: list[dict[str, Any]] = []
     by_label: dict[str, dict[str, Any]] = {}
-    seen_items: dict[str, set[str]] = {}
     payment_fee_items: list[str] = []
     payment_form_keys: set[str | None] = set()
     has_payment_form = False
@@ -915,46 +827,39 @@ def _cover_letter_sections(included_documents: list[dict[str, Any]]) -> list[dic
 
     for document in included_documents:
         section = document.get("section") or "Additional uploaded documents"
-        if section == "Cover letter":
-            continue
         section_payload = by_label.get(section)
         if section_payload is None:
             section_payload = {"label": section, "items": []}
             by_label[section] = section_payload
             sections.append(section_payload)
 
+        checklist_code = document.get("checklist_item_code") or ""
         if section == "Payment":
-            checklist_code = document.get("checklist_item_code") or ""
             payment_form_keys.add(document.get("form_key"))
-            fee_item = COVER_LETTER_PAYMENT_FEE_ITEMS.get(checklist_code)
-            if fee_item:
-                payment_fee_items.append(fee_item)
+            if checklist_code in G1450_FORM_FEES:
+                payment_fee_items.append(f"{G1450_FORM_FEES[checklist_code]['label']} filing fee")
             else:
                 has_payment_form = True
             continue
 
-        checklist_code = document.get("checklist_item_code") or ""
         item_label = _cover_letter_item(document)
         if not item_label:
             continue
-        if section == "Additional uploaded documents" and any(
-            item_label in section_seen for section_seen in seen_items.values()
-        ):
+        if section == "Additional uploaded documents" and any(item_label in other["items"] for other in sections):
             continue
         if section in {"I-485 section", "I-130 section"} and checklist_code in I485_BONA_FIDE_CODES:
             section_bona_fide_items = bona_fide_items.setdefault(section, [])
             if item_label not in section_bona_fide_items:
                 section_bona_fide_items.append(item_label)
             continue
-        _add_cover_letter_item(section_payload, seen_items, item_label)
+        if item_label not in section_payload["items"]:
+            section_payload["items"].append(item_label)
 
     payment_section = by_label.get("Payment")
     if payment_section is not None:
         unique_payment_fees = list(dict.fromkeys(payment_fee_items))
         if unique_payment_fees:
-            _add_cover_letter_item(
-                payment_section,
-                seen_items,
+            payment_section["items"].append(
                 {
                     "label": (
                         "Form G-1650 (ACH Authorization) for:"
@@ -962,21 +867,13 @@ def _cover_letter_sections(included_documents: list[dict[str, Any]]) -> list[dic
                         else "Form G-1450 (Credit Card Authorization) for:"
                     ),
                     "children": unique_payment_fees,
-                },
+                }
             )
         elif has_payment_form:
-            _add_cover_letter_item(
-                payment_section,
-                seen_items,
-                "Signed payment authorization (Form G-1450 or Form G-1650)",
-            )
+            payment_section["items"].append("Signed payment authorization (Form G-1450 or Form G-1650)")
 
     for section, items in bona_fide_items.items():
-        _add_cover_letter_item(
-            by_label[section],
-            seen_items,
-            {"label": "Evidence of bona fide marriage:", "children": items},
-        )
+        by_label[section]["items"].append({"label": "Evidence of bona fide marriage:", "children": items})
     return [section for section in sections if section["items"]]
 
 
@@ -988,52 +885,11 @@ def _supporting_item_labels(
     checklist_by_code: dict[str, CaseChecklistItem],
 ) -> list[str]:
     labels: list[str] = []
-    seen: set[str] = set()
     for code in checklist_codes:
-        pending_uploads = [upload for upload in uploads_by_code.get(code, []) if upload.id not in processed_upload_ids]
-        if not pending_uploads:
-            continue
-        checklist_item = checklist_by_code.get(code)
-        label = COVER_LETTER_UPLOAD_ITEMS.get(code) or (checklist_item.label if checklist_item else code)
-        if label in seen:
-            continue
-        labels.append(label)
-        seen.add(label)
-    return labels
-
-
-def _append_section_index_page(
-    *,
-    writer: PdfWriter,
-    case_id: UUID,
-    output_dir: Path,
-    section: str,
-    item_labels: list[str],
-    included_documents: list[dict[str, Any]],
-    warnings: list[str],
-) -> None:
-    purpose = SECTION_INDEX_PURPOSES.get(section)
-    if not purpose:
-        return
-    generated = generate_section_index_pdf(
-        case_id=case_id,
-        section_label=section,
-        purpose=purpose,
-        items=item_labels,
-        output_dir=output_dir,
-    )
-    warnings.extend(generated.warnings)
-    page_count = _append_pdf_pages(writer, generated.output_path)
-    included_documents.append(
-        _document_entry(
-            label=f"{section} index page",
-            path=generated.output_path,
-            source_type="generated_section_index",
-            section=section,
-            form_key="section_index",
-            page_count=page_count,
-        )
-    )
+        if any(upload.id not in processed_upload_ids for upload in uploads_by_code.get(code, [])):
+            checklist_item = checklist_by_code.get(code)
+            labels.append(COVER_LETTER_ITEMS.get(code) or (checklist_item.label if checklist_item else code))
+    return list(dict.fromkeys(labels))
 
 
 def _cover_letter_insert_index(included_documents: list[dict[str, Any]]) -> int:
@@ -1215,14 +1071,23 @@ class _PacketBuilder:
         )
         if require_items and not item_labels:
             return
-        _append_section_index_page(
-            writer=self.writer,
+        generated = generate_section_index_pdf(
             case_id=self.case_id,
+            section_label=section,
+            purpose=SECTION_INDEX_PURPOSES[section],
+            items=item_labels,
             output_dir=self.output_dir,
-            section=section,
-            item_labels=item_labels,
-            included_documents=self.included_documents,
-            warnings=self.warnings,
+        )
+        self.warnings.extend(generated.warnings)
+        self.included_documents.append(
+            _document_entry(
+                label=f"{section} index page",
+                path=generated.output_path,
+                source_type="generated_section_index",
+                section=section,
+                form_key="section_index",
+                page_count=_append_pdf_pages(self.writer, generated.output_path),
+            )
         )
 
     def append_evidence_section(self, form_key: str, section: str, section_codes: tuple[str, ...], form_code: str) -> None:
@@ -1495,8 +1360,9 @@ def assemble_packet_pdf(
         warnings.append(
             "Prescreen found issues that need legal review, so treat this packet as a draft: " + "; ".join(critical_flags)
         )
-    uploads = sorted(_confirmed_uploads(session, case_id, include_upload_ids), key=_upload_sort_key)
-    incomplete_uploads = sorted(_incomplete_uploads(session, case_id, include_upload_ids), key=_upload_sort_key)
+    case_uploads = _uploads_in_packet_order(session, case_id, include_upload_ids)
+    uploads = [upload for upload in case_uploads if upload.upload_status == "confirmed"]
+    incomplete_uploads = [upload for upload in case_uploads if upload.upload_status != "confirmed"]
     if not include_supporting_evidence:
         uploads = _only_payment_uploads(uploads)
         incomplete_uploads = _only_payment_uploads(incomplete_uploads)
@@ -1564,31 +1430,21 @@ def assemble_packet_pdf(
         builder.writer.write(handle)
 
     _append_closing_warnings(builder, state_code=state_code, mailing_recommendation=mailing_recommendation)
-    unique_warnings = list(dict.fromkeys(warnings))
-    total_page_count = sum(document["page_count"] for document in included_documents)
-    _write_manifest(
+    result = PacketAssemblyResult(
         case_id=case_id,
         output_path=output_path,
         manifest_path=manifest_path,
-        generated_at=utcnow(),
-        selected_location=state_code,
-        selected_carrier=carrier,
-        include_supporting_evidence=include_supporting_evidence,
-        total_page_count=total_page_count,
+        total_page_count=sum(document["page_count"] for document in included_documents),
         included_documents=included_documents,
         skipped_documents=builder.skipped_documents,
-        warnings=unique_warnings,
-        mailing_recommendation=mailing_recommendation,
-    )
-
-    return PacketAssemblyResult(
-        case_id=case_id,
-        output_path=output_path,
-        manifest_path=manifest_path,
-        total_page_count=total_page_count,
-        included_documents=included_documents,
-        skipped_documents=builder.skipped_documents,
-        warnings=unique_warnings,
+        warnings=list(dict.fromkeys(warnings)),
         missing_form_labels=builder.missing_form_labels(),
         mailing_recommendation=mailing_recommendation,
     )
+    _write_manifest(
+        result,
+        selected_location=state_code,
+        selected_carrier=carrier,
+        include_supporting_evidence=include_supporting_evidence,
+    )
+    return result

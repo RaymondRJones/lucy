@@ -1,6 +1,6 @@
 import type { Config } from "tailwindcss";
 
-// Text tokens meet WCAG AA (4.5:1) on canvas, surface, and paper backgrounds.
+// Text tokens meet WCAG AA (4.5:1) on canvas, white, and paper backgrounds.
 const config: Config = {
   content: [
     "./app/**/*.{ts,tsx}",
@@ -11,22 +11,17 @@ const config: Config = {
     extend: {
       colors: {
         canvas: "#f6f5f0",
-        surface: "#ffffff",
         paper: "#f7f6f1",
         line: "#e3e1d8",
         "line-strong": "#c9c6ba",
         ink: "#1f302d",
         muted: "#56635f",
-        mist: "#e3efe8",
         pine: {
           DEFAULT: "#25675d",
           strong: "#1c5249",
           soft: "#e3efe9",
         },
-        clay: {
-          DEFAULT: "#a8522f",
-          soft: "#fbf1ec",
-        },
+        clay: "#a8522f",
         sand: "#d5b98a",
       },
       boxShadow: {
@@ -36,7 +31,6 @@ const config: Config = {
       },
       fontFamily: {
         display: ["Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Georgia", "serif"],
-        body: ["Avenir Next", "Segoe UI", "Helvetica Neue", "Arial", "sans-serif"],
       },
       // Captions carry fee dates, form references, and file names, so the smallest size stays at 13px.
       fontSize: {

@@ -16,6 +16,7 @@ from app.content.packet_ordering import (
     I765_SECTION_UPLOAD_CODES,
     I864_SECTION_UPLOAD_CODES,
 )
+from app.services.cover_letter import escape_pdf_text
 
 PAGE_WIDTH = 612
 PAGE_HEIGHT = 792
@@ -45,23 +46,14 @@ def packet_section_for_checklist_code(code: str | None) -> str:
     return "Additional uploaded documents"
 
 
-def _escape_pdf_text(text: str) -> str:
-    ascii_text = text.encode("ascii", "replace").decode("ascii")
-    return ascii_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-
-
-def _estimated_text_width(text: str, font_size: int) -> float:
-    return len(text) * font_size * 0.52
-
-
 def _centered_text_command(text: str, *, y_position: float, font_name: str, font_size: int) -> str:
-    estimated_width = _estimated_text_width(text, font_size)
+    estimated_width = len(text) * font_size * 0.52
     x_position = max(36, (PAGE_WIDTH - estimated_width) / 2)
     return "\n".join(
         [
             f"{font_name} {font_size} Tf",
             f"1 0 0 1 {x_position:.2f} {y_position:.2f} Tm",
-            f"({_escape_pdf_text(text)}) Tj",
+            f"({escape_pdf_text(text)}) Tj",
         ]
     )
 
@@ -72,7 +64,7 @@ def write_seed_placeholder_pdf(
     section: str,
     category: str,
     label: str,
-    code: str | None = None,
+    code: str,
 ) -> None:
     lines: list[tuple[str, str, int]] = [
         (f"[SECTION: {section}]", "/F2", 13),
@@ -80,8 +72,7 @@ def write_seed_placeholder_pdf(
         ("PLACEHOLDER", "/F2", 22),
     ]
     lines.extend((chunk, "/F1", 11) for chunk in wrap(label, width=58))
-    if code:
-        lines.append((f"Checklist code: {code}", "/F1", 10))
+    lines.append((f"Checklist code: {code}", "/F1", 10))
     lines.append(("Local seeded sample PDF. Do not file this document.", "/F1", 9))
 
     writer = PdfWriter()

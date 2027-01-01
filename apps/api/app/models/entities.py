@@ -12,13 +12,11 @@ from sqlmodel import Field, SQLModel
 
 
 def utcnow() -> datetime:
-    """Returns the current time in UTC."""
     return datetime.now(UTC)
 
 
 class CaseStatus(StrEnum):
     draft = "draft"
-    intake_submitted = "intake_submitted"
     checklist_ready = "checklist_ready"
     qa_reviewed = "qa_reviewed"
 
@@ -54,14 +52,7 @@ class ReviewStatus(StrEnum):
 
 class OCRStatus(StrEnum):
     not_started = "not_started"
-    queued = "queued"
     complete = "complete"
-
-
-class IssueSeverity(StrEnum):
-    blocking = "blocking"
-    important = "important"
-    recommended = "recommended"
 
 
 class CaseRecord(SQLModel, table=True):

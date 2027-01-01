@@ -16,6 +16,7 @@ from app.content.family_questionnaires import (
     I130A_QUESTIONNAIRE,
     I130A_QUESTIONNAIRE_VERSION,
 )
+from app.content.i485_questionnaire import person_question_prompt
 
 I765_VERIFIED_ON = "2026-05-09"
 I131_VERIFIED_ON = "2026-12-31"
@@ -1043,54 +1044,6 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 
-QUESTION_LABEL_STARTERS = (
-    "is ",
-    "are ",
-    "was ",
-    "were ",
-    "do ",
-    "does ",
-    "did ",
-    "has ",
-    "have ",
-    "had ",
-    "can ",
-    "will ",
-    "would ",
-    "should ",
-)
-
-
-def _lower_first(text: str) -> str:
-    stripped = text.strip()
-    if not stripped:
-        return stripped
-    if not stripped[1:2].islower():  # An acronym, such as USCIS or U.S.
-        return stripped
-    return f"{stripped[:1].lower()}{stripped[1:]}"
-
-
-def _is_question_label(label: str) -> bool:
-    normalized = label.strip().lower()
-    return label.strip().endswith("?") or normalized.startswith(QUESTION_LABEL_STARTERS)
-
-
-def _clean_field_label(label: str, prefixes: tuple[str, ...] = ()) -> str:
-    cleaned = label.strip().rstrip(".")
-    lowered = cleaned.lower()
-    for prefix in prefixes:
-        if lowered.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip()
-            break
-    return _lower_first(cleaned)
-
-
-def _person_question_prompt(label: str, subject: str, prefixes: tuple[str, ...] = ()) -> str:
-    if _is_question_label(label):
-        return f"Answer this for the {subject}: {_lower_first(label)}"
-    return f"This asks for the {subject}'s {_clean_field_label(label, prefixes)}."
-
-
 def _default_supplemental_help(
     form_key: str,
     question_id: str,
@@ -1100,7 +1053,7 @@ def _default_supplemental_help(
     required: bool,
     risk_code: str | None,
 ) -> tuple[str, str]:
-    form_code = SUPPLEMENTAL_FORM_CONFIGS.get(form_key, {}).get("form_code", form_key.upper())
+    form_code = SUPPLEMENTAL_FORM_CONFIGS[form_key]["form_code"]
     required_note = "This section expects an answer." if required else "If it truly does not apply, leave it blank or flag it for review."
 
     if question_id.startswith("beneficiary_"):
@@ -1111,13 +1064,13 @@ def _default_supplemental_help(
             else f"Use the same applicant details on Form {form_code}, the I-485, and supporting records."
         )
         return (
-            _person_question_prompt(label, subject, ("applicant ", "principal immigrant ")),
+            person_question_prompt(label, subject, ("applicant ", "principal immigrant ")),
             f"Answer for the {subject}, not the petitioner or sponsor unless this question says otherwise. {required_note} {context}",
         )
     if question_id.startswith("petitioner_"):
         subject = "sponsor" if form_key == "i864" else "petitioner"
         return (
-            _person_question_prompt(label, subject, (f"{subject} ",)),
+            person_question_prompt(label, subject, (f"{subject} ",)),
             f"Answer for the person signing Form {form_code} as {subject}. {required_note} Keep {subject} identity, address, income, and tax facts consistent with evidence.",
         )
     if risk_code:

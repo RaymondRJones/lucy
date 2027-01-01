@@ -21,10 +21,11 @@ from app.services.case_facts import (
     merge_case_facts,
     proposals_for_blank_answers,
     same_street,
+    valid_positive_integer,
     value_is_answered,
 )
 from app.services.i131 import OTHER_NAME_BIRTH_DATES_ID, other_name_birth_date_message, unanswered_follow_ups
-from app.services.i485 import build_i485_intake_projection, get_i485_state
+from app.services.i485 import build_i485_intake_projection, get_i485_state, risk_matches
 from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, save_form_projection
 from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
@@ -526,35 +527,12 @@ def _normalize_form_answer(question_id: str, value: Any) -> Any:
     return value
 
 
-def _valid_positive_integer(value: Any) -> bool:
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value > 0
-    if isinstance(value, str):
-        return value.strip().isdigit() and int(value.strip()) > 0
-    return False
-
-
 def _risk_matches(value: Any, risk_when: Any) -> bool:
-    if risk_when is None:
-        return False
-    if risk_when == "present":
-        return value_is_answered(value)
-    if risk_when == "not_1":
-        try:
-            return int(value) != 1
-        except (TypeError, ValueError):
-            return value_is_answered(value)
     if risk_when == "zero_or_less":
         try:
             return float(value) <= 0
         except (TypeError, ValueError):
             return False
-    if risk_when == "not_married":
-        return value_is_answered(value) and value != "married"
-    if risk_when == "not_us_citizen":
-        return value_is_answered(value) and value != "us_citizen"
     if risk_when == "not_united_states":
         return value_is_answered(value) and not is_us_country(value)
     if risk_when == "not_petitioner":
@@ -565,7 +543,7 @@ def _risk_matches(value: Any, risk_when: Any) -> bool:
         return value_is_answered(value) and value != "c9_pending_i485"
     if risk_when == "not_i485_advance_parole":
         return value_is_answered(value) and value != "advanced_parole_i485_pending"
-    return value == risk_when
+    return risk_matches(value, risk_when)
 
 
 def _i131_blank_box_flag(question: dict[str, Any], description: str) -> dict[str, Any]:
@@ -598,7 +576,7 @@ def _i131_blank_box_flags(answers: dict[str, Any]) -> Callable[[dict[str, Any], 
 def _supplemental_format_flags(question: dict[str, Any], value: Any) -> list[dict[str, Any]]:
     if question["id"] != "i131_expected_trip_length":
         return []
-    if not value_is_answered(value) or _valid_positive_integer(value):
+    if not value_is_answered(value) or valid_positive_integer(value):
         return []
     return [
         {
@@ -683,8 +661,7 @@ def save_form_page_answers(
     """Saves one form page and updates the case facts it projects to."""
     config = get_supplemental_form_config(form_key)
     page_by_id = {page["id"]: page for page in config["pages"]}
-    page_ids = set(page_by_id)
-    if page_id not in page_ids:
+    if page_id not in page_by_id:
         raise ValueError(f"Unknown {config['form_code']} questionnaire page")
     answers = {question_id: _normalize_form_answer(question_id, value) for question_id, value in answers.items()}
     check_case_values(build_form_intake_projection(form_key, answers))

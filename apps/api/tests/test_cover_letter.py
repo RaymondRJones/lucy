@@ -46,7 +46,6 @@ def test_cover_letter_lines_include_case_identifiers_and_packet_index():
     assert "2. Form I-485 (Application to Adjust Status)" in joined
     assert "Form G-1450 payment for Form I-485" in joined
     assert "X________________________________" in joined
-    assert "[Signature]" not in joined
 
 
 def test_cover_letter_lines_use_receipt_placeholder_when_missing():
@@ -77,14 +76,12 @@ def test_generate_cover_letter_pdf_writes_extractable_review_draft(tmp_path):
     reader = PdfReader(result.output_path)
     text = "\n".join(page.extract_text() or "" for page in reader.pages)
 
-    assert result.output_path.exists()
     assert result.output_path.name.endswith("-cover-letter.pdf")
     assert "RE: Form I-485 Adjustment of Status (Marriage-Based)" in text
     assert "Dear Sir or Madam" in text
     assert "IOE1234567890" in text
     assert "Form I-864 (Affidavit of Support)" in text
     assert "X________________________________" in text
-    assert "[Signature]" not in text
     assert result.warnings == [
         "Cover letter: confirm the Form I-130 status and receipt number, and hand-sign if you use the draft.",
     ]

@@ -158,16 +158,8 @@ def _strip_leading_label(token: str, label: str) -> str | None:
     return cleaned or None
 
 
-def _compact_history_entry(**values: Any) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in values.items()
-        if value not in (None, "", [], {})
-    }
-
-
 def _append_history_entry(entries: list[dict[str, Any]], **values: Any) -> None:
-    entry = _compact_history_entry(**values)
+    entry = {key: value for key, value in values.items() if value not in (None, "", [], {})}
     if any(
         entry.get(key)
         for key in ("line1", "line2", "city", "state", "zip", "country", "from", "to")
@@ -175,40 +167,29 @@ def _append_history_entry(entries: list[dict[str, Any]], **values: Any) -> None:
         entries.append(entry)
 
 
-def _build_person_name(first_name: Any, last_name: Any) -> str | None:
-    parts = [
-        str(part).strip()
-        for part in (first_name, last_name)
-        if part not in (None, "") and str(part).strip()
-    ]
-    return " ".join(parts) or None
-
-
-def _build_address_value(*parts: Any) -> str | None:
-    present = [
-        str(part).strip()
-        for part in parts
-        if part not in (None, "") and str(part).strip()
-    ]
-    return ", ".join(present) or None
+def _join_present(separator: str, *parts: Any) -> str | None:
+    return separator.join(str(part).strip() for part in parts if part is not None and str(part).strip()) or None
 
 
 def _enrich_verification_fields(fields: dict[str, Any]) -> None:
-    petitioner_name = _build_person_name(
+    petitioner_name = _join_present(
+        " ",
         fields.get("petitioner_first_name"),
         fields.get("petitioner_last_name"),
     )
     if petitioner_name:
         fields["petitioner_name"] = petitioner_name
 
-    beneficiary_name = _build_person_name(
+    beneficiary_name = _join_present(
+        " ",
         fields.get("beneficiary_first_name"),
         fields.get("beneficiary_last_name"),
     )
     if beneficiary_name:
         fields["beneficiary_name"] = beneficiary_name
 
-    beneficiary_current_address = _build_address_value(
+    beneficiary_current_address = _join_present(
+        ", ",
         fields.get("beneficiary_current_address_line1"),
         fields.get("beneficiary_current_address_line2"),
         fields.get("beneficiary_current_city"),
@@ -512,29 +493,22 @@ def _extract_document_fields(path: Path, text: str, checklist_item_code: str | N
     elif checklist_item_code == "beneficiary_birth_certificate":
         fields.update(_extract_birth_certificate_payload(text))
 
-    extra_codes: list[str] = []
     if checklist_item_code == "form_i130" and _has_embedded_i130a(text):
         fields["embedded_i130a_detected"] = True
-        extra_codes.append("form_i130a")
+        fields["satisfies_checklist_codes"] = ["form_i130a"]
 
     requirement = USCIS_REQUIREMENT_BY_CHECKLIST_CODE.get(checklist_item_code or "")
     if requirement and edition:
         fields["current_uscis_accepted_edition"] = requirement["accepted_edition"]
         fields["edition_matches_current_uscis_requirement"] = edition == requirement["accepted_edition"]
 
-    if checklist_item_code or extra_codes:
-        fields["satisfies_checklist_codes"] = infer_satisfied_checklist_codes(
-            checklist_item_code,
-            {"satisfies_checklist_codes": extra_codes},
-        )
-
     _enrich_verification_fields(fields)
     return fields
 
 
 def scan_document(path: Path) -> InferredDocument:
-    """Returns the type and extracted facts of one evidence file."""
-    text = _pdf_text(path) if path.suffix.lower() == ".pdf" else ""
+    """Returns the type and extracted facts of one evidence PDF."""
+    text = _pdf_text(path)
     checklist_item_code, document_type, has_translation = _infer_mapping(path, text)
     document_language = _infer_language(text)
     requires_translation = document_language == "spanish" and not has_translation
@@ -635,25 +609,13 @@ def _store_upload(
     return upload
 
 
-def _merge_payloads(payloads: list[dict[str, Any]]) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    for payload in payloads:
-        for key, value in payload.items():
-            if value not in (None, "", []):
-                merged[key] = value
-    return merged
-
-
 def _derive_intake_payload(documents: list[InferredDocument]) -> dict[str, Any]:
-    extracted = [
-        {
-            key: value
-            for key, value in document.extracted_fields.items()
-            if key in INGESTED_INTAKE_KEYS
-        }
+    payload = {
+        key: value
         for document in documents
-    ]
-    payload = _merge_payloads(extracted)
+        for key, value in document.extracted_fields.items()
+        if key in INGESTED_INTAKE_KEYS and value not in (None, "", [])
+    }
     codes = {document.checklist_item_code for document in documents}
     for code, fact in (("form_i765", "wants_i765"), ("form_i131", "wants_i131"), ("joint_lease", "has_joint_lease")):
         if code in codes:
@@ -777,14 +739,7 @@ def ingest_evidence_directory(
         session.add(case)
 
     i485_import_result: dict[str, Any] | None = None
-    i485_upload = next(
-        (
-            upload
-            for upload in stored_uploads
-            if upload.checklist_item_code == "form_i485" or upload.document_type == "form_i485"
-        ),
-        None,
-    )
+    i485_upload = next((upload for upload in stored_uploads if upload.checklist_item_code == "form_i485"), None)
     if i485_upload:
         # Facts from an earlier import are not saved answers.
         upsert_ingested_intake(session, case, {})

@@ -1,20 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { buttonClass } from "@/components/ui";
-import type { I485Question } from "@/lib/types";
+import { buttonClass, questionInputClass, textareaClass } from "@/components/ui";
+import { fieldValue } from "@/lib/format";
+import type { I485Question, PrescreenQuestionField } from "@/lib/types";
 
 const LIST_ANSWER_TYPES = ["address_list", "employment_history_list", "benefit_history_list", "entry_list"];
 
 export function isStructuredList(question: I485Question) {
   return LIST_ANSWER_TYPES.includes(question.answer_type) && Boolean(question.entry_fields?.length);
-}
-
-function fieldValue(value: unknown) {
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  return "";
 }
 
 function repeatableEntries(value: unknown): Record<string, unknown>[] {
@@ -67,8 +61,6 @@ function emptyRepeatableEntry(question: I485Question) {
 }
 
 const OTHER_CHOICE = "__other__";
-const fieldClass =
-  "h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40";
 
 export function SelectControl({
   question,
@@ -93,7 +85,7 @@ export function SelectControl({
           setChoseOther(isOther);
           onChange(isOther ? "" : event.target.value);
         }}
-        className={fieldClass}
+        className={questionInputClass}
       >
         <option value="">Select</option>
         {question.options.map((option) => (
@@ -112,7 +104,7 @@ export function SelectControl({
             setChoseOther(true);
             onChange(event.target.value);
           }}
-          className={fieldClass}
+          className={questionInputClass}
         />
       ) : null}
     </div>
@@ -137,7 +129,7 @@ export function DateControl({
         value={isAlternate ? "" : fieldValue(value)}
         disabled={isAlternate}
         onChange={(event) => onChange(event.target.value)}
-        className={fieldClass}
+        className={questionInputClass}
       />
       {question.alternate_value ? (
         <label className="flex items-center gap-2 text-sm text-ink">
@@ -151,6 +143,55 @@ export function DateControl({
         </label>
       ) : null}
     </div>
+  );
+}
+
+function EntryField({
+  field,
+  value,
+  onChange,
+}: {
+  field: PrescreenQuestionField;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
+  const fieldLabel = `${field.label}${field.required ? " *" : ""}`;
+  if (field.type === "boolean") {
+    return (
+      <label className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink">
+        <input
+          type="checkbox"
+          checked={value === true}
+          onChange={(event) => onChange(event.target.checked)}
+          className="h-4 w-4 rounded border-ink/30 text-pine"
+        />
+        {fieldLabel}
+      </label>
+    );
+  }
+  return (
+    <label className={field.type === "textarea" ? "grid gap-1 md:col-span-2" : "grid gap-1"}>
+      <span className="text-sm font-medium text-ink">{fieldLabel}</span>
+      {field.type === "textarea" ? (
+        <textarea value={fieldValue(value)} onChange={(event) => onChange(event.target.value)} rows={2} className={textareaClass} />
+      ) : field.type === "select" ? (
+        <select value={fieldValue(value)} onChange={(event) => onChange(event.target.value)} className={questionInputClass}>
+          <option value="">Select</option>
+          {(field.options ?? []).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          type={field.type === "date" ? "date" : "text"}
+          value={fieldValue(value)}
+          onChange={(event) => onChange(event.target.value)}
+          className={questionInputClass}
+        />
+      )}
+    </label>
   );
 }
 
@@ -178,8 +219,7 @@ export function RepeatableHistoryControl({
   }
 
   function removeEntry(index: number) {
-    const nextEntries = visibleEntries.filter((_, entryIndex) => entryIndex !== index);
-    onChange(nextEntries.length ? nextEntries : []);
+    onChange(visibleEntries.filter((_, entryIndex) => entryIndex !== index));
   }
 
   return (
@@ -229,65 +269,14 @@ export function RepeatableHistoryControl({
               </div>
             ) : null}
             <div className="grid gap-3 md:grid-cols-2">
-              {fields.map((field) => {
-                const fieldLabel = `${field.label}${field.required ? " *" : ""}`;
-                if (field.type === "textarea") {
-                  return (
-                    <label key={field.key} className="grid gap-1 md:col-span-2">
-                      <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-                      <textarea
-                        value={fieldValue(entry[field.key])}
-                        onChange={(event) => updateEntry(index, field.key, event.target.value)}
-                        rows={2}
-                        className="w-full rounded-lg border border-line-strong bg-white px-3 py-2 text-sm leading-6 text-ink transition-colors hover:border-ink/40"
-                      />
-                    </label>
-                  );
-                }
-                if (field.type === "select") {
-                  return (
-                    <label key={field.key} className="grid gap-1">
-                      <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-                      <select
-                        value={fieldValue(entry[field.key])}
-                        onChange={(event) => updateEntry(index, field.key, event.target.value)}
-                        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-                      >
-                        <option value="">Select</option>
-                        {(field.options ?? []).map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  );
-                }
-                if (field.type === "boolean") {
-                  return (
-                    <label key={field.key} className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink">
-                      <input
-                        type="checkbox"
-                        checked={entry[field.key] === true}
-                        onChange={(event) => updateEntry(index, field.key, event.target.checked)}
-                        className="h-4 w-4 rounded border-ink/30 text-pine"
-                      />
-                      {fieldLabel}
-                    </label>
-                  );
-                }
-                return (
-                  <label key={field.key} className="grid gap-1">
-                    <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-                    <input
-                      type={field.type === "date" ? "date" : "text"}
-                      value={fieldValue(entry[field.key])}
-                      onChange={(event) => updateEntry(index, field.key, event.target.value)}
-                      className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-                    />
-                  </label>
-                );
-              })}
+              {fields.map((field) => (
+                <EntryField
+                  key={field.key}
+                  field={field}
+                  value={entry[field.key]}
+                  onChange={(nextValue) => updateEntry(index, field.key, nextValue)}
+                />
+              ))}
             </div>
           </div>
         );
@@ -312,61 +301,18 @@ export function StructuredAddressControl({
   value: unknown;
   onChange: (value: unknown) => void;
 }) {
-  const fields = question.entry_fields ?? [];
   const entry = structuredEntry(value);
-
-  function updateField(key: string, nextValue: unknown) {
-    onChange({ ...entry, [key]: nextValue });
-  }
 
   return (
     <div className="grid gap-3 rounded-lg border border-line bg-white p-3 md:grid-cols-2">
-      {fields.map((field) => {
-        const fieldLabel = `${field.label}${field.required ? " *" : ""}`;
-        if (field.type === "select") {
-          return (
-            <label key={field.key} className="grid gap-1">
-              <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-              <select
-                value={fieldValue(entry[field.key])}
-                onChange={(event) => updateField(field.key, event.target.value)}
-                className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-              >
-                <option value="">Select</option>
-                {(field.options ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          );
-        }
-        if (field.type === "boolean") {
-          return (
-            <label key={field.key} className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink">
-              <input
-                type="checkbox"
-                checked={entry[field.key] === true}
-                onChange={(event) => updateField(field.key, event.target.checked)}
-                className="h-4 w-4 rounded border-ink/30 text-pine"
-              />
-              {fieldLabel}
-            </label>
-          );
-        }
-        return (
-          <label key={field.key} className="grid gap-1">
-            <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-            <input
-              type={field.type === "date" ? "date" : "text"}
-              value={fieldValue(entry[field.key])}
-              onChange={(event) => updateField(field.key, event.target.value)}
-              className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-            />
-          </label>
-        );
-      })}
+      {(question.entry_fields ?? []).map((field) => (
+        <EntryField
+          key={field.key}
+          field={field}
+          value={entry[field.key]}
+          onChange={(nextValue) => onChange({ ...entry, [field.key]: nextValue })}
+        />
+      ))}
     </div>
   );
 }

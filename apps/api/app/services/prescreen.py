@@ -25,9 +25,7 @@ ENTRY_TYPE_BY_ARRIVAL_TYPE = {"paroled": "paroled", "without_admission": "entere
 
 
 def _set_projection_value(projection: dict[str, Any], db_path: Any, value: Any) -> None:
-    if not isinstance(db_path, str) or not db_path.startswith("intake."):
-        return
-    if value_is_answered(value):
+    if db_path and value_is_answered(value):
         projection[db_path.removeprefix("intake.")] = value
 
 
@@ -43,29 +41,6 @@ def _project_prescreen_answers(answers: dict[str, Any]) -> dict[str, Any]:
 
     if projection.get("case_basis") == "usc_spouse":
         projection.setdefault("workflow_category", "immediate_relative_spouse_of_us_citizen")
-    if projection.get("relationship_spouse") is True:
-        projection.setdefault("beneficiary_current_marital_status", "married")
-    if projection.get("first_marriage_for_both") is True:
-        projection.setdefault("beneficiary_marriage_count", 1)
-
-    last_entry_type = projection.get("beneficiary_last_entry_type")
-    if last_entry_type in LEGAL_ENTRY_TO_ARRIVAL_TYPE:
-        projection["beneficiary_entered_us_legally"] = True
-        projection["beneficiary_last_arrival_type"] = LEGAL_ENTRY_TO_ARRIVAL_TYPE[last_entry_type]
-    elif last_entry_type == "entered_without_inspection":
-        projection["beneficiary_entered_us_legally"] = False
-        projection["beneficiary_last_arrival_type"] = "without_admission"
-
-    address_parts = [
-        projection.get("beneficiary_current_address_line1"),
-        projection.get("beneficiary_current_address_line2"),
-        projection.get("beneficiary_current_address_city"),
-        projection.get("beneficiary_current_address_state"),
-        projection.get("beneficiary_current_address_postal_code"),
-    ]
-    if any(value_is_answered(part) for part in address_parts):
-        projection["beneficiary_current_address"] = ", ".join(str(part).strip() for part in address_parts if value_is_answered(part))
-
     if projection.get("i130_filing_status") in I130_ALREADY_FILED_STATUSES:
         projection["i130_already_filed"] = True
     elif projection.get("i130_filing_status") == "not_filed":
@@ -179,8 +154,6 @@ def get_prescreen_state(session: Session, case_id: UUID) -> dict[str, Any]:
             if not isinstance(grouped_answer, dict):
                 grouped_answer = {}
             for field_key, field_db_path in field_mappings.items():
-                if not isinstance(field_db_path, str) or not field_db_path.startswith("intake."):
-                    continue
                 source_key = field_db_path.removeprefix("intake.")
                 if source_key in merged:
                     grouped_answer[field_key] = merged[source_key]

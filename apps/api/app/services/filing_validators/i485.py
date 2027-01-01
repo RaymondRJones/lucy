@@ -107,16 +107,10 @@ def _check_i485_field_mapping(*, answers: dict[str, Any], issues: list[dict[str,
             )
         )
 
-    mapped_answered_required_ids = {
-        entry["question_id"]
-        for entry in payload.mapped_questions
-        if value_is_answered(answers.get(entry["question_id"]))
-    }
+    mapped_ids = {entry["question_id"] for entry in payload.mapped_questions}
     for question in all_i485_questions():
         question_id = question["id"]
-        if not question.get("required") or not value_is_answered(answers.get(question_id)):
-            continue
-        if question_id in mapped_answered_required_ids:
+        if not question.get("required") or question_id in mapped_ids or not value_is_answered(answers.get(question_id)):
             continue
         issues.append(
             build_issue(
@@ -205,8 +199,6 @@ def _check_i485_answers_match_intake(
 
 
 class I485FilingValidator:
-    form_code = "form_i485"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         state = get_i485_state(session, case_id)
         answers = state["answers"]

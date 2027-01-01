@@ -16,10 +16,12 @@ import {
   YesNoControl,
   buttonClass,
   cardClass,
+  cx,
   eyebrowClass,
   hintClass,
   inputClass,
   labelClass,
+  questionInputClass,
 } from "@/components/ui";
 import {
   createCase,
@@ -31,8 +33,9 @@ import {
 } from "@/lib/api";
 import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import { forgetFormStatuses, loadFormStatuses, useFormStatusVersion, type FormStatuses } from "@/lib/form-status";
+import { fieldValue, formatStatus } from "@/lib/format";
 import { useUnsavedChangesGuard } from "@/lib/unsaved-changes";
-import { packetFormHref, packetFormsForIncluded } from "@/lib/packet-form-flow";
+import { PACKET_FORM_FLOW, packetFormHref, packetFormsForIncluded } from "@/lib/packet-form-flow";
 import type { CaseSummary, PrescreenFlag, PrescreenQuestion, PrescreenQuestionnaire, PrescreenState } from "@/lib/types";
 
 const DEFAULT_CASE_FORM = {
@@ -42,20 +45,9 @@ const DEFAULT_CASE_FORM = {
   country_of_focus: "",
 };
 
-const FORM_ACTIONS: Record<string, { label: string; href: string; detail: string; phase: string }> = {
-  form_i130: { label: "I-130", href: "/form-ingestion?form=i130", detail: "Spouse petition", phase: "Petition" },
-  form_i130a: {
-    label: "I-130A",
-    href: "/form-ingestion?form=i130a",
-    detail: "Spouse biographic supplement",
-    phase: "Petition",
-  },
-  form_i485: { label: "I-485", href: "/i485-ingestion", detail: "Adjustment application", phase: "Green card" },
-  form_i864: { label: "I-864", href: "/form-ingestion?form=i864", detail: "Sponsor support", phase: "Financial" },
-  form_g1145: { label: "G-1145", href: "/review", detail: "Optional e-notification", phase: "Packet" },
-  form_i765: { label: "I-765", href: "/form-ingestion?form=i765", detail: "Work authorization", phase: "Optional" },
-  form_i131: { label: "I-131", href: "/form-ingestion?form=i131", detail: "Advance parole", phase: "Optional" },
-};
+function formLabel(code: string) {
+  return code === "form_g1145" ? "G-1145" : PACKET_FORM_FLOW.find((option) => option.formCode === code)?.label;
+}
 
 type PrescreenPage = {
   id: string;
@@ -64,17 +56,6 @@ type PrescreenPage = {
   answered: number;
   total: number;
 };
-
-function classNames(...values: Array<string | false | null | undefined>) {
-  return values.filter(Boolean).join(" ");
-}
-
-function fieldValue(value: unknown) {
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  return "";
-}
 
 function hasAnswer(value: unknown): boolean {
   if (value === null || value === undefined) {
@@ -108,9 +89,6 @@ function questionHasAnswer(question: PrescreenQuestion, value: unknown) {
 }
 
 function normalizeAnswer(question: PrescreenQuestion, value: unknown) {
-  if (question.answer_type === "number" && value !== "") {
-    return Number(value);
-  }
   if (question.answer_type === "field_group" && value && typeof value === "object" && !Array.isArray(value)) {
     return Object.fromEntries(
       Object.entries(value).map(([key, entry]) => {
@@ -123,17 +101,6 @@ function normalizeAnswer(question: PrescreenQuestion, value: unknown) {
     );
   }
   return value;
-}
-
-function formatStatus(value: string) {
-  return value.replaceAll("_", " ");
-}
-
-function sourceLabel(source: string | undefined) {
-  if (!source) {
-    return null;
-  }
-  return "Filled from your saved case";
 }
 
 const STATUS_DISPLAY: Record<string, { label: string; tone: "success" | "warning" | "danger" | "neutral" }> = {
@@ -181,12 +148,8 @@ function QuestionControl({
     onChange({ ...groupValue(), [fieldKey]: nextValue });
   }
 
-  function renderBooleanButtons(currentValue: unknown, onValueChange: (nextValue: boolean) => void, label: string) {
-    return <YesNoControl value={currentValue} onChange={onValueChange} label={label} />;
-  }
-
   if (question.answer_type === "boolean") {
-    return renderBooleanButtons(value, onChange, question.label);
+    return <YesNoControl value={value} onChange={onChange} label={question.label} />;
   }
 
   if (question.answer_type === "select") {
@@ -195,7 +158,7 @@ function QuestionControl({
         aria-label={question.label}
         value={fieldValue(value)}
         onChange={(event) => onChange(event.target.value)}
-        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+        className={questionInputClass}
       >
         <option value="">Select</option>
         {question.options.map((option) => (
@@ -229,16 +192,16 @@ function QuestionControl({
                       : [...selected.filter((entry) => entry !== "none"), option.value];
                 onChange(nextValue);
               }}
-              className={classNames(
+              className={cx(
                 "grid min-h-11 grid-cols-[auto_1fr] items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm font-semibold transition",
                 isSelected
-                  ? "border-pine bg-mist text-ink"
+                  ? "border-pine bg-pine-soft text-ink"
                   : "border-line-strong bg-white text-ink hover:border-pine/45",
               )}
             >
               <span
                 aria-hidden="true"
-                className={classNames(
+                className={cx(
                   "mt-0.5 flex h-4 w-4 items-center justify-center rounded border text-[0.625rem] text-white",
                   isSelected ? "border-pine bg-pine" : "border-line-strong bg-white",
                 )}
@@ -253,32 +216,23 @@ function QuestionControl({
     );
   }
 
-  if (question.answer_type === "textarea") {
-    return (
-      <textarea
-        aria-label={question.label}
-        value={fieldValue(value)}
-        onChange={(event) => onChange(event.target.value)}
-        rows={5}
-        className="min-h-28 w-full rounded-lg border border-line-strong bg-white px-3 py-3 text-sm leading-6 text-ink focus:border-pine"
-      />
-    );
-  }
-
   if (question.answer_type === "field_group") {
     const currentGroup = groupValue();
     return (
       <div className="grid gap-3 md:grid-cols-2">
         {(question.fields ?? []).map((field) => {
           const currentValue = currentGroup[field.key];
+          const fieldLabel = (
+            <span className="text-sm font-medium text-ink">
+              {field.label}
+              {field.required === false ? <span className="font-normal text-muted"> optional</span> : null}
+            </span>
+          );
           if (field.type === "boolean") {
             return (
               <div key={field.key} className="grid gap-1 md:col-span-2">
-                <span className="text-sm font-medium text-ink">
-                  {field.label}
-                  {field.required === false ? <span className="font-normal text-muted"> optional</span> : null}
-                </span>
-                {renderBooleanButtons(currentValue, (nextValue) => updateGroupField(field.key, nextValue), field.label)}
+                {fieldLabel}
+                <YesNoControl value={currentValue} onChange={(nextValue) => updateGroupField(field.key, nextValue)} label={field.label} />
               </div>
             );
           }
@@ -286,14 +240,11 @@ function QuestionControl({
           if (field.type === "select") {
             return (
               <label key={field.key} className="grid gap-1">
-                <span className="text-sm font-medium text-ink">
-                  {field.label}
-                  {field.required === false ? <span className="font-normal text-muted"> optional</span> : null}
-                </span>
+                {fieldLabel}
                 <select
                   value={fieldValue(currentValue)}
                   onChange={(event) => updateGroupField(field.key, event.target.value)}
-                  className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+                  className={questionInputClass}
                 >
                   <option value="">Select</option>
                   {(field.options ?? []).map((option) => (
@@ -309,10 +260,7 @@ function QuestionControl({
           if (field.type === "textarea") {
             return (
               <label key={field.key} className="grid gap-1 md:col-span-2">
-                <span className="text-sm font-medium text-ink">
-                  {field.label}
-                  {field.required === false ? <span className="font-normal text-muted"> optional</span> : null}
-                </span>
+                {fieldLabel}
                 <textarea
                   value={fieldValue(currentValue)}
                   onChange={(event) => updateGroupField(field.key, event.target.value)}
@@ -335,7 +283,7 @@ function QuestionControl({
                 value={fieldValue(currentValue)}
                 placeholder={field.placeholder}
                 onChange={(event) => updateGroupField(field.key, event.target.value)}
-                className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+                className={questionInputClass}
               />
             </label>
           );
@@ -344,14 +292,14 @@ function QuestionControl({
     );
   }
 
-  const inputType = question.answer_type === "date" ? "date" : question.answer_type === "number" ? "number" : "text";
+  const inputType = question.answer_type === "date" ? "date" : "text";
   return (
     <input
       aria-label={question.label}
       type={inputType}
       value={fieldValue(value)}
       onChange={(event) => onChange(event.target.value)}
-      className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+      className={questionInputClass}
     />
   );
 }
@@ -423,9 +371,9 @@ export function PrescreenWorkspace() {
   const visibleQuestions = useMemo(() => prescreen?.evaluation.visible_questions ?? [], [prescreen]);
   const flags = prescreen?.evaluation.flags ?? [];
   const eliminatedForms = prescreen?.evaluation.eliminated_forms ?? [];
-  const includedForms = useMemo(() => prescreen?.evaluation.included_forms ?? [], [prescreen?.evaluation.included_forms]);
+  const includedForms = prescreen?.evaluation.included_forms ?? [];
   const missingQuestions = visibleQuestions.filter((question) => !questionHasAnswer(question, draftAnswers[question.id]));
-  const nextFormOptions = useMemo(() => packetFormsForIncluded(prescreen?.evaluation.included_forms), [prescreen]);
+  const nextFormOptions = packetFormsForIncluded(prescreen?.evaluation.included_forms);
 
   const pages = useMemo<PrescreenPage[]>(() => {
     const bySection = new Map<string, PrescreenQuestion[]>();
@@ -500,7 +448,6 @@ export function PrescreenWorkspace() {
 
   function saveCurrentPage(moveNext: boolean, targetPageId?: string) {
     if (!caseSummary || !selectedPage) {
-      setMessage("Create or open a case first, then save this prescreen page.");
       return;
     }
     // A cleared answer is sent as blank, so the saved one is removed.
@@ -534,7 +481,6 @@ export function PrescreenWorkspace() {
 
   function handleGenerateStarterChecklist() {
     if (!caseSummary) {
-      setMessage("Create or open a case first.");
       return;
     }
     startTransition(async () => {
@@ -557,7 +503,7 @@ export function PrescreenWorkspace() {
         label={question.label}
         missing={missing && Boolean(selectedPage && attemptedPageIds.has(selectedPage.id))}
         plainLanguage={question.help_text}
-        source={sourceLabel(source) ?? (fieldSourceCount ? `${fieldSourceCount} answers filled from your case` : null)}
+        source={source ? "Filled from your saved case" : fieldSourceCount ? `${fieldSourceCount} answers filled from your case` : null}
         actions={<QuestionHelpButton question={question} />}
       >
         <QuestionControl question={question} value={draftAnswers[question.id]} onChange={(value) => updateAnswer(question.id, value)} />
@@ -602,7 +548,7 @@ export function PrescreenWorkspace() {
         statusLabel={statusInfo.label}
       />
 
-      <section id="form-page" aria-labelledby="prescreen-page-heading" className={classNames(cardClass, "scroll-mt-24 p-5 md:p-6")}>
+      <section id="form-page" aria-labelledby="prescreen-page-heading" className={cx(cardClass, "scroll-mt-24 p-5 md:p-6")}>
         {selectedPage ? (
           <>
             <div className="mb-5">
@@ -617,7 +563,7 @@ export function PrescreenWorkspace() {
             {pageFlags.length ? (
               <div className="mb-5 grid gap-2">
                 {pageFlags.map((flag) => (
-                  <div key={`${flag.question_id}-${flag.code}`} className={classNames("rounded-lg border px-4 py-3 text-sm", flagTone(flag))}>
+                  <div key={`${flag.question_id}-${flag.code}`} className={cx("rounded-lg border px-4 py-3 text-sm", flagTone(flag))}>
                     <p className="font-semibold">{flag.title}</p>
                     <p className="mt-1 leading-6">{flag.description}</p>
                   </div>
@@ -635,7 +581,6 @@ export function PrescreenWorkspace() {
               isPending={isPending}
               isDirty={isDirty}
               hasNext={hasNextPage}
-              disabled={!caseSummary}
               nothingEntered={visibleQuestions.length > 0 && missingQuestions.length === visibleQuestions.length}
             />
           </>
@@ -741,11 +686,8 @@ export function PrescreenWorkspace() {
               </div>
               {includedForms.length ? (
                 <p className="min-w-0 text-sm leading-6 text-muted sm:border-l sm:border-line sm:pl-4">
-                  <span className="font-semibold text-ink">{prescreenComplete ? "Forms in your packet: " : "Forms in your packet so far: "}</span>
-                  {includedForms
-                    .map((code) => FORM_ACTIONS[code]?.label)
-                    .filter(Boolean)
-                    .join(", ")}
+                  <span className="font-semibold text-ink">Forms in your packet so far: </span>
+                  {includedForms.map(formLabel).filter(Boolean).join(", ")}
                   {includedForms.includes("form_g1145") ? ". Form G-1145 needs no answers; Lucy fills it in from your case." : ""}
                 </p>
               ) : null}
@@ -800,9 +742,9 @@ export function PrescreenWorkspace() {
                     <li key={option.formKey}>
                       <Link
                         href={packetFormHref(option.formKey, caseSummary.id)}
-                        className={classNames(
+                        className={cx(
                           "group flex h-full items-start justify-between gap-3 rounded-lg border p-4 text-sm transition-colors",
-                          isSuggested ? "border-pine bg-pine-soft hover:bg-mist" : "border-line bg-white hover:border-line-strong hover:bg-paper",
+                          isSuggested ? "border-pine bg-pine-soft" : "border-line bg-white hover:border-line-strong hover:bg-paper",
                         )}
                       >
                         <span>
@@ -832,7 +774,7 @@ export function PrescreenWorkspace() {
           ) : null}
 
           {prescreenComplete ? (
-            <details className={classNames(cardClass, "group/answers")}>
+            <details className={cx(cardClass, "group/answers")}>
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-5 py-4 text-sm hover:bg-paper [&::-webkit-details-marker]:hidden">
                 <span className="min-w-0">
                   <span className="font-semibold text-ink">Edit your prescreen answers</span>
@@ -854,7 +796,7 @@ export function PrescreenWorkspace() {
 
           {/* What can be skipped depends on answers, so it is not shown before the first one. */}
           {skipItems.length && missingQuestions.length < visibleQuestions.length ? (
-            <details className={classNames(cardClass, "group")}>
+            <details className={cx(cardClass, "group")}>
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-5 py-4 text-sm hover:bg-paper [&::-webkit-details-marker]:hidden">
                 <span>
                   <span className="font-semibold text-ink">What you can skip</span>

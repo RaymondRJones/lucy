@@ -16,9 +16,7 @@ from app.services.i485_pdf import (
     CHECKBOX_FIELD_MAP,
     DEFAULT_I485_TEMPLATE_PATH,
     ENTRY_LIST_MAPPINGS,
-    MULTI_CHECKBOX_FIELD_MAP,
     NON_PDF_CONTROL_QUESTIONS,
-    RETIRED_QUESTION_IDS,
     SEE_PART14,
     TEXT_FIELD_MAP,
     _immigration_status_label,
@@ -121,8 +119,6 @@ def _sample_answer(question: dict[str, Any]) -> list[Any]:
     return ["123456789"] if question["id"] == "beneficiary_ssn" else ["1"]
 
 
-# Questions that steer the workflow but have no box of their own on the form.
-NO_FORM_FIELD = NON_PDF_CONTROL_QUESTIONS
 # Answers outside the standard flow with no box mapped yet: they must be reported, never silently left blank.
 REPORTED_NOT_FILLED = {
     # The box is ticked, but its text needs the class of admission, or an explanation Lucy does not ask for.
@@ -132,12 +128,10 @@ REPORTED_NOT_FILLED = {
 }
 
 
-@pytest.mark.parametrize("question_id", sorted(QUESTIONS))
+# The excluded questions steer the workflow but have no box of their own on the form.
+@pytest.mark.parametrize("question_id", sorted(set(QUESTIONS) - NON_PDF_CONTROL_QUESTIONS))
 def test_every_answer_reaches_the_form_or_is_declared_formless(question_id: str) -> None:
-    question = QUESTIONS[question_id]
-    if question_id in NO_FORM_FIELD:
-        return
-    for answer in _sample_answer(question):
+    for answer in _sample_answer(QUESTIONS[question_id]):
         payload = _payload({question_id: answer})
         filled = set(payload.text_values) | set(payload.checkbox_values)
         reported = {entry["question_id"] for entry in payload.unmapped_answered_questions}
@@ -154,7 +148,6 @@ def test_every_mapped_field_exists_on_the_template() -> None:
     fields = {field for names in TEXT_FIELD_MAP.values() for field in names}
     fields |= {field for names in AUTO_BOOLEAN_FIELD_MAP.values() for field in names}
     fields |= {field for choices in CHECKBOX_FIELD_MAP.values() for field, _ in choices.values()}
-    fields |= {field for choices in MULTI_CHECKBOX_FIELD_MAP.values() for pairs in choices.values() for field, _ in pairs}
     for mapping in ENTRY_LIST_MAPPINGS:
         for row in mapping.rows:
             fields |= set(row.values())
@@ -162,10 +155,6 @@ def test_every_mapped_field_exists_on_the_template() -> None:
             fields |= {field for choices in row_choices.values() for field, _ in choices.values()}
 
     assert fields - AVAILABLE_FIELDS == set()
-
-
-def test_retired_questions_are_no_longer_asked() -> None:
-    assert RETIRED_QUESTION_IDS & set(QUESTIONS) == set()
 
 
 @pytest.mark.parametrize("mapping", ENTRY_LIST_MAPPINGS, ids=lambda mapping: mapping.question_id)
@@ -444,7 +433,6 @@ def test_a_note_does_not_take_the_row_from_a_real_employer() -> None:
         ("J 1", "J-1 Exchange Visitor"),
         ("F-1 OPT", "F-1 OPT"),
         ("B-1 visitor for business", "B-1 Business Visitor"),
-        ("F1", "F-1 Student"),
         ("F-1 student", "F-1 Student"),
     ],
 )

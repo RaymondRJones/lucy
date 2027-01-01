@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState, useTransition } from "react";
 
-import { AppShell } from "@/components/app-shell";
-import { CaseSelector } from "@/components/case-selector";
+import { AppShell, withCase } from "@/components/app-shell";
+import { CaseSelector, displayCountry } from "@/components/case-selector";
 import {
   Badge,
   Card,
@@ -20,29 +20,19 @@ import { generateChecklist, getCase, getChecklist, getPrescreenState, getQa, lis
 import { CASE_NOT_FOUND_MESSAGE, getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import { DONE_STATUSES, evidenceAttachment, getSatisfiedChecklistCodes } from "@/lib/evidence";
 import { loadFormStatuses, type FormStatus, type FormStatuses } from "@/lib/form-status";
-import { packetFormHref, packetFormOptionForKey, type PacketFormKey } from "@/lib/packet-form-flow";
+import { PACKET_FORM_FLOW, packetFormHref, packetFormOptionForKey, type PacketFormKey } from "@/lib/packet-form-flow";
 import type { CaseSummary, ChecklistItem, PrescreenState, QaIssue, QaResults, UploadRecord } from "@/lib/types";
 
 const SEVERITY_ORDER = ["blocking", "critical", "important", "recommended"];
 
-function actionHref(baseHref: string, caseId: string) {
-  const separator = baseHref.includes("?") ? "&" : "?";
-  return `${baseHref}${separator}caseId=${encodeURIComponent(caseId)}`;
-}
-
-const FORM_KEYS_BY_CODE: Record<string, PacketFormKey> = {
-  form_i130: "i130",
-  form_i130a: "i130a",
-  form_i485: "i485",
-  form_i864: "i864",
-  form_i765: "i765",
-  form_i131: "i131",
-};
+const FORM_KEYS_BY_CODE: Record<string, PacketFormKey> = Object.fromEntries(
+  PACKET_FORM_FLOW.map((option) => [option.formCode, option.formKey]),
+);
 
 // Where the user goes to fix an issue: the form it came from, otherwise the checklist.
 function issueFix(issue: QaIssue, caseId: string) {
   if (issue.code.startsWith("prescreen_")) {
-    return { href: actionHref("/prescreen", caseId), label: "Edit prescreen" };
+    return { href: withCase("/prescreen", caseId), label: "Edit prescreen" };
   }
   const formKey = issue.checklist_item_code ? FORM_KEYS_BY_CODE[issue.checklist_item_code] : undefined;
   if (formKey) {
@@ -50,7 +40,7 @@ function issueFix(issue: QaIssue, caseId: string) {
     return { href: packetFormHref(formKey, caseId), label: `Open ${option?.label ?? "form"}` };
   }
   if (issue.checklist_item_code) {
-    return { href: actionHref("/manage-tasks", caseId), label: "Open checklist" };
+    return { href: withCase("/manage-tasks", caseId), label: "Open checklist" };
   }
   return null;
 }
@@ -67,21 +57,6 @@ function factValue(value: string | number | boolean | null | undefined) {
     return new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   }
   return String(value).replaceAll("_", " ");
-}
-
-// Some saved facts hold a two-letter country code; show the country name instead.
-function countryValue(value: string | null | undefined) {
-  if (value && /^[A-Z]{2}$/.test(value)) {
-    try {
-      return new Intl.DisplayNames(["en"], { type: "region" }).of(value) ?? value;
-    } catch {
-      return value;
-    }
-  }
-  if (value && value === value.toUpperCase()) {
-    return value.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
-  }
-  return factValue(value);
 }
 
 function fullName(person?: { first_name: string | null; last_name: string | null } | null) {
@@ -197,7 +172,7 @@ export function ReviewWorkspace() {
   // With no checklist there is nothing to review yet, so the page must not read as "all clear".
   const notStarted = !checklist.length;
   const prescreenDone = prescreen?.evaluation.completion_pct === 100;
-  const startHref = caseSummary ? actionHref(prescreenDone ? "/i485-ingestion" : "/prescreen", caseSummary.id) : "/prescreen";
+  const startHref = caseSummary ? withCase(prescreenDone ? "/i485-ingestion" : "/prescreen", caseSummary.id) : "/prescreen";
   const startLabel = prescreenDone ? "Continue to forms" : "Continue prescreen";
 
   // The review decides whether a form is complete. Skip forms it already lists, or whose uploaded copy it accepted.
@@ -280,7 +255,7 @@ export function ReviewWorkspace() {
             tag: flag.severity === "critical" ? "Critical" : "Important",
             title: flag.title,
             body: `From your prescreen answers. ${flag.description}`,
-            action: caseSummary ? { href: actionHref("/prescreen", caseSummary.id), label: "Edit prescreen" } : null,
+            action: caseSummary ? { href: withCase("/prescreen", caseSummary.id), label: "Edit prescreen" } : null,
           }),
         ),
         ...(missingRequired.length
@@ -294,7 +269,7 @@ export function ReviewWorkspace() {
                 units: missingRequired.length,
                 unitLabel: missingRequired.length === 1 ? "checklist item" : "checklist items",
                 chips: missingRequired.map((item) => item.label),
-                action: caseSummary ? { href: actionHref("/manage-tasks", caseSummary.id), label: "Open checklist" } : null,
+                action: caseSummary ? { href: withCase("/manage-tasks", caseSummary.id), label: "Open checklist" } : null,
               },
             ]
           : []),
@@ -309,7 +284,7 @@ export function ReviewWorkspace() {
                 units: requiredEvidenceMissing.length,
                 unitLabel: requiredEvidenceMissing.length === 1 ? "required file" : "required files",
                 chips: requiredEvidenceMissing.map((item) => item.label),
-                action: caseSummary ? { href: actionHref("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
+                action: caseSummary ? { href: withCase("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
               },
             ]
           : []),
@@ -324,7 +299,7 @@ export function ReviewWorkspace() {
                 units: tickedWithoutFile.length,
                 unitLabel: tickedWithoutFile.length === 1 ? "ticked item without a file" : "ticked items without a file",
                 chips: tickedWithoutFile.map((item) => item.label),
-                action: caseSummary ? { href: actionHref("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
+                action: caseSummary ? { href: withCase("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
               },
             ]
           : []),
@@ -462,18 +437,14 @@ export function ReviewWorkspace() {
                   <Link href={startHref} className={buttonClass("primary", "md")}>
                     {startLabel} <span aria-hidden="true">{"→"}</span>
                   </Link>
-                ) : onlyFilesOpen ? (
-                  <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("primary", "md")}>
+                ) : onlyFilesOpen || canContinue ? (
+                  <Link href={withCase("/packet-assembly", caseSummary.id)} className={buttonClass("primary", "md")}>
                     Continue to print packet <span aria-hidden="true">{"\u2192"}</span>
                   </Link>
                 ) : attentionCount ? (
                   <a href="#issues-heading" className={buttonClass("primary", "md")}>
                     See what to finish
                   </a>
-                ) : canContinue ? (
-                  <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("primary", "md")}>
-                    Continue to print packet <span aria-hidden="true">{"→"}</span>
-                  </Link>
                 ) : null}
                 {notStarted ? null : (
                   <button type="button" onClick={handleRunQa} disabled={isPending} className={buttonClass("secondary", "md")}>
@@ -531,7 +502,7 @@ export function ReviewWorkspace() {
                       <span>I have read every open item and want to continue anyway.</span>
                     </label>
                     {acknowledgedIssues ? (
-                      <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("secondary", "md", "shrink-0")}>
+                      <Link href={withCase("/packet-assembly", caseSummary.id)} className={buttonClass("secondary", "md", "shrink-0")}>
                         Continue to print packet <span aria-hidden="true">{"→"}</span>
                       </Link>
                     ) : (
@@ -634,7 +605,7 @@ export function ReviewWorkspace() {
                         </p>
                         <FileChips labels={otherEvidenceMissing.map((item) => item.label)} />
                       </div>
-                      <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("ghost", "sm", "w-fit shrink-0")}>
+                      <Link href={withCase("/packet-assembly", caseSummary.id)} className={buttonClass("ghost", "sm", "w-fit shrink-0")}>
                         Attach files
                       </Link>
                     </div>
@@ -652,7 +623,7 @@ export function ReviewWorkspace() {
                   {[
                     { label: "Petitioner (U.S. citizen spouse)", value: fullName(caseSummary.petitioner), form: "i130" as const },
                     { label: "Beneficiary (applying spouse)", value: fullName(caseSummary.beneficiary), form: "i485" as const },
-                    { label: "Beneficiary's country of birth", value: countryValue(caseSummary.beneficiary?.country_of_birth), form: "i485" as const },
+                    { label: "Beneficiary's country of birth", value: factValue(displayCountry(caseSummary.beneficiary?.country_of_birth)), form: "i485" as const },
                     {
                       label: "Beneficiary's current status",
                       value: factValue(caseSummary.beneficiary?.current_immigration_status),
@@ -699,7 +670,7 @@ export function ReviewWorkspace() {
                   ].map((entry) => (
                     <li key={entry.href}>
                       <Link
-                        href={actionHref(entry.href, caseSummary.id)}
+                        href={withCase(entry.href, caseSummary.id)}
                         className="group flex items-center justify-between gap-3 px-5 py-3 text-sm transition-colors hover:bg-paper"
                       >
                         <span className="min-w-0">

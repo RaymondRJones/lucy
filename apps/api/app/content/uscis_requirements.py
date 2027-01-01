@@ -462,24 +462,15 @@ USCIS_REQUIREMENTS = [
 ]
 
 for requirement in USCIS_REQUIREMENTS:
-    derived_codes: list[str] = []
-    for evidence in requirement.get("initial_evidence", []):
-        checklist_code = evidence.get("checklist_code")
-        if checklist_code and checklist_code not in derived_codes:
-            derived_codes.append(checklist_code)
-    requirement["related_checklist_codes"] = derived_codes
+    requirement["related_checklist_codes"] = [evidence["checklist_code"] for evidence in requirement["initial_evidence"]]
 
 
 USCIS_REQUIREMENT_BY_CHECKLIST_CODE = {
-    requirement["related_checklist_codes"][0]: requirement
-    for requirement in USCIS_REQUIREMENTS
-    if requirement["related_checklist_codes"]
+    requirement["related_checklist_codes"][0]: requirement for requirement in USCIS_REQUIREMENTS
 }
 
-USCIS_REQUIREMENTS_BY_CHECKLIST_CODE: dict[str, list[dict[str, object]]] = {}
 FORM_CODES_BY_CHECKLIST_CODE: dict[str, list[str]] = {}
 
 for requirement in USCIS_REQUIREMENTS:
     for checklist_code in requirement["related_checklist_codes"]:
-        USCIS_REQUIREMENTS_BY_CHECKLIST_CODE.setdefault(checklist_code, []).append(requirement)
         FORM_CODES_BY_CHECKLIST_CODE.setdefault(checklist_code, []).append(str(requirement["code"]))

@@ -370,16 +370,31 @@ def read_blank_template(template_path: Path) -> BlankTemplate:
         return template
 
 
+def pdf_writer_from_reader(reader: PdfReader) -> PdfWriter:
+    """Returns a writable copy of a PDF, repairing a template that pypdf cannot clone as it is."""
+    try:
+        return PdfWriter(clone_from=reader)
+    except ValueError:
+        root = reader.trailer.get("/Root", {})
+        if hasattr(root, "pop"):
+            root.pop(NameObject("/Metadata"), None)
+        try:
+            return PdfWriter(clone_from=reader)
+        except ValueError:
+            writer = PdfWriter()
+            for page in reader.pages:
+                writer.add_page(page)
+            acroform = root.get("/AcroForm") if hasattr(root, "get") else None
+            if acroform:
+                writer._root_object.update({NameObject("/AcroForm"): acroform})
+            return writer
+
+
 def annotation_full_name(annotation: Any) -> str | None:
     """Returns a field widget's name, including its parent names."""
     parts: list[str] = []
     current = annotation
-    seen: set[int] = set()
     while current:
-        marker = id(current)
-        if marker in seen:
-            break
-        seen.add(marker)
         field_name = current.get("/T")
         if field_name:
             parts.append(str(field_name))

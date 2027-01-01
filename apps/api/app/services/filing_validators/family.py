@@ -12,10 +12,9 @@ from sqlmodel import Session
 from app.content.family_questionnaires import (
     I130_QUESTIONNAIRE_VERSION,
     I130A_QUESTIONNAIRE_VERSION,
-    all_i130_questions,
-    all_i130a_questions,
     required_family_questions,
 )
+from app.content.supplemental_forms import all_supplemental_form_questions
 from app.models.entities import UploadedDocument
 from app.services.case_facts import value_is_answered
 from app.services.family_pdf import (
@@ -33,7 +32,6 @@ from app.services.filing_validators.shared import (
     append_state_country_mismatch_issues,
     append_uploaded_document_mismatch_issues,
     build_issue,
-    confirmed_uploads,
     form_result,
     inspect_template_fields,
     intake_with_form_gaps_filled,
@@ -43,6 +41,32 @@ from app.services.filing_validators.shared import (
 )
 from app.services.i485 import get_i485_state
 from app.services.intake import derive_case_facts, get_merged_case_intake
+from app.services.uploads import confirmed_uploads
+
+I130_FACT_LABELS = {
+    "petitioner_first_name": "Petitioner given name",
+    "petitioner_last_name": "Petitioner family name",
+    "beneficiary_a_number": "Beneficiary A-number",
+    "beneficiary_first_name": "Beneficiary given name",
+    "beneficiary_last_name": "Beneficiary family name",
+    "beneficiary_date_of_birth": "Beneficiary date of birth",
+    "beneficiary_country_of_birth": "Beneficiary country of birth",
+    "marriage_date": "Marriage date",
+}
+I130A_FACT_LABELS = {
+    "beneficiary_a_number": "Beneficiary A-number",
+    "beneficiary_first_name": "Beneficiary given name",
+    "beneficiary_last_name": "Beneficiary family name",
+    "beneficiary_middle_name": "Beneficiary middle name",
+    "beneficiary_date_of_birth": "Beneficiary date of birth",
+    "beneficiary_country_of_birth": "Beneficiary country of birth",
+}
+BENEFICIARY_ADDRESS_LABELS = {
+    "beneficiary_current_address_line1": "Beneficiary street address",
+    "beneficiary_current_city": "Beneficiary city",
+    "beneficiary_current_state": "Beneficiary state",
+    "beneficiary_current_zip": "Beneficiary ZIP code",
+}
 
 
 def _check_i130_template(
@@ -115,17 +139,8 @@ def _check_i130_address_and_scope(
     issues: list[dict[str, Any]],
     merged: dict[str, Any],
     payload_values: dict[str, Any],
-) -> bool:
-    has_structured_beneficiary_address = all(
-        value_is_answered(merged.get(key))
-        for key in (
-            "beneficiary_current_address_line1",
-            "beneficiary_current_city",
-            "beneficiary_current_state",
-            "beneficiary_current_zip",
-        )
-    )
-    if not has_structured_beneficiary_address and not value_is_answered(merged.get("beneficiary_current_address")):
+) -> None:
+    if not value_is_answered(merged.get("beneficiary_current_address")):
         issues.append(
             build_issue(
                 form_code="form_i130",
@@ -178,7 +193,6 @@ def _check_i130_address_and_scope(
                 actual=merged.get("first_marriage_for_both"),
             )
         )
-    return has_structured_beneficiary_address
 
 
 def _check_i130_supporting_evidence(
@@ -238,23 +252,9 @@ def _check_i130_cross_form_mismatches(
     append_cross_form_mismatch_issues(
         issues=issues,
         form_code="form_i130",
-        other_form_label="Form I-485",
         current_values=merged,
         other_values=i485_answers,
-        field_labels={
-            "petitioner_first_name": "Petitioner given name",
-            "petitioner_last_name": "Petitioner family name",
-            "beneficiary_a_number": "Beneficiary A-number",
-            "beneficiary_first_name": "Beneficiary given name",
-            "beneficiary_last_name": "Beneficiary family name",
-            "beneficiary_date_of_birth": "Beneficiary date of birth",
-            "beneficiary_country_of_birth": "Beneficiary country of birth",
-            "marriage_date": "Marriage date",
-            "beneficiary_current_address_line1": "Beneficiary street address",
-            "beneficiary_current_city": "Beneficiary city",
-            "beneficiary_current_state": "Beneficiary state",
-            "beneficiary_current_zip": "Beneficiary ZIP code",
-        },
+        field_labels={**I130_FACT_LABELS, **BENEFICIARY_ADDRESS_LABELS},
     )
     append_uploaded_document_mismatch_issues(
         issues=issues,
@@ -262,22 +262,11 @@ def _check_i130_cross_form_mismatches(
         uploads=uploads,
         checklist_codes={"form_i130"},
         current_values=merged,
-        field_labels={
-            "petitioner_first_name": "Petitioner given name",
-            "petitioner_last_name": "Petitioner family name",
-            "beneficiary_a_number": "Beneficiary A-number",
-            "beneficiary_first_name": "Beneficiary given name",
-            "beneficiary_last_name": "Beneficiary family name",
-            "beneficiary_date_of_birth": "Beneficiary date of birth",
-            "beneficiary_country_of_birth": "Beneficiary country of birth",
-            "marriage_date": "Marriage date",
-        },
+        field_labels=I130_FACT_LABELS,
     )
 
 
 class I130FilingValidator:
-    form_code = "form_i130"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = get_merged_case_intake(session, case_id)
         facts = derive_case_facts(merged)
@@ -309,11 +298,7 @@ class I130FilingValidator:
             description_suffix="from the case record for source-dated I-130 preflight review.",
         )
 
-        has_structured_beneficiary_address = _check_i130_address_and_scope(
-            issues=issues,
-            merged=merged,
-            payload_values=payload_values,
-        )
+        _check_i130_address_and_scope(issues=issues, merged=merged, payload_values=payload_values)
 
         _check_i130_supporting_evidence(issues=issues, merged=merged, uploads=uploads)
 
@@ -326,7 +311,7 @@ class I130FilingValidator:
         )
 
         answered_count = sum(1 for question in required_questions if value_is_answered(payload_values.get(question["id"])))
-        if has_structured_beneficiary_address or value_is_answered(merged.get("beneficiary_current_address")):
+        if value_is_answered(merged.get("beneficiary_current_address")):
             answered_count += 1
         return form_result(
             form_code="form_i130",
@@ -339,7 +324,7 @@ class I130FilingValidator:
                 "validator_level": "relationship_petition_preflight",
                 "note": "Checks core I-130 relationship facts, tracked supporting evidence, and first-pass PDF fill payload coverage.",
                 "questionnaire_version": I130_QUESTIONNAIRE_VERSION,
-                "source_question_count": len(all_i130_questions()),
+                "source_question_count": len(all_supplemental_form_questions("i130")),
                 "mapped_pdf_field_count": len(pdf_payload.text_values) + len(pdf_payload.checkbox_values),
                 "mapped_pdf_fields": pdf_payload.mapped_fields,
                 "missing_template_fields": pdf_payload.missing_template_fields,
@@ -367,17 +352,8 @@ def _check_i130a_template_fields(*, issues: list[dict[str, Any]], pdf_payload: F
         )
 
 
-def _check_i130a_address_history(*, issues: list[dict[str, Any]], merged: dict[str, Any]) -> bool:
-    has_structured_address = all(
-        value_is_answered(merged.get(key))
-        for key in (
-            "beneficiary_current_address_line1",
-            "beneficiary_current_city",
-            "beneficiary_current_state",
-            "beneficiary_current_zip",
-        )
-    )
-    if not has_structured_address and not value_is_answered(merged.get("beneficiary_current_address")):
+def _check_i130a_address_history(*, issues: list[dict[str, Any]], merged: dict[str, Any]) -> None:
+    if not value_is_answered(merged.get("beneficiary_current_address")):
         issues.append(
             build_issue(
                 form_code="form_i130a",
@@ -390,9 +366,7 @@ def _check_i130a_address_history(*, issues: list[dict[str, Any]], merged: dict[s
             )
         )
 
-    current_since = parse_iso_date(
-        merged.get("beneficiary_address_since") or merged.get("beneficiary_current_address_since")
-    )
+    current_since = parse_iso_date(merged.get("beneficiary_address_since"))
     if current_since and current_since > subtract_years(date.today(), 5):
         if not value_is_answered(merged.get("beneficiary_prior_address_history")):
             issues.append(
@@ -427,7 +401,6 @@ def _check_i130a_address_history(*, issues: list[dict[str, Any]], merged: dict[s
                 actual=merged.get("beneficiary_marriage_count"),
             )
         )
-    return has_structured_address
 
 
 def _check_i130a_cross_form_mismatches(
@@ -443,20 +416,11 @@ def _check_i130a_cross_form_mismatches(
     append_cross_form_mismatch_issues(
         issues=issues,
         form_code="form_i130a",
-        other_form_label="Form I-485",
         current_values=merged,
         other_values=i485_answers,
         field_labels={
-            "beneficiary_a_number": "Beneficiary A-number",
-            "beneficiary_first_name": "Beneficiary given name",
-            "beneficiary_last_name": "Beneficiary family name",
-            "beneficiary_middle_name": "Beneficiary middle name",
-            "beneficiary_date_of_birth": "Beneficiary date of birth",
-            "beneficiary_country_of_birth": "Beneficiary country of birth",
-            "beneficiary_current_address_line1": "Beneficiary street address",
-            "beneficiary_current_city": "Beneficiary city",
-            "beneficiary_current_state": "Beneficiary state",
-            "beneficiary_current_zip": "Beneficiary ZIP code",
+            **I130A_FACT_LABELS,
+            **BENEFICIARY_ADDRESS_LABELS,
             "beneficiary_current_marital_status": "Beneficiary marital status",
             "beneficiary_marriage_count": "Beneficiary marriage count",
         },
@@ -467,24 +431,11 @@ def _check_i130a_cross_form_mismatches(
         uploads=uploads,
         checklist_codes={"form_i130", "form_i130a"},
         current_values=merged,
-        field_labels={
-            "beneficiary_a_number": "Beneficiary A-number",
-            "beneficiary_first_name": "Beneficiary given name",
-            "beneficiary_last_name": "Beneficiary family name",
-            "beneficiary_middle_name": "Beneficiary middle name",
-            "beneficiary_date_of_birth": "Beneficiary date of birth",
-            "beneficiary_country_of_birth": "Beneficiary country of birth",
-            "beneficiary_current_address_line1": "Beneficiary street address",
-            "beneficiary_current_city": "Beneficiary city",
-            "beneficiary_current_state": "Beneficiary state",
-            "beneficiary_current_zip": "Beneficiary ZIP code",
-        },
+        field_labels={**I130A_FACT_LABELS, **BENEFICIARY_ADDRESS_LABELS},
     )
 
 
 class I130AFilingValidator:
-    form_code = "form_i130a"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = intake_with_form_gaps_filled(session, case_id, "i130a")
         uploads = confirmed_uploads(session, case_id)
@@ -506,7 +457,7 @@ class I130AFilingValidator:
             description_suffix="from the case record for source-dated I-130A preflight review.",
         )
 
-        has_structured_address = _check_i130a_address_history(issues=issues, merged=merged)
+        _check_i130a_address_history(issues=issues, merged=merged)
 
         _check_i130a_cross_form_mismatches(
             case_id=case_id,
@@ -517,7 +468,7 @@ class I130AFilingValidator:
         )
 
         answered_count = sum(1 for question in required_questions if value_is_answered(merged.get(question["id"])))
-        if has_structured_address or value_is_answered(merged.get("beneficiary_current_address")):
+        if value_is_answered(merged.get("beneficiary_current_address")):
             answered_count += 1
         return form_result(
             form_code="form_i130a",
@@ -530,7 +481,7 @@ class I130AFilingValidator:
                 "validator_level": "spouse_biographic_preflight",
                 "note": "Checks core spouse-biographic facts and first-pass PDF fill payload coverage.",
                 "questionnaire_version": I130A_QUESTIONNAIRE_VERSION,
-                "source_question_count": len(all_i130a_questions()),
+                "source_question_count": len(all_supplemental_form_questions("i130a")),
                 "mapped_pdf_field_count": len(pdf_payload.text_values) + len(pdf_payload.checkbox_values),
                 "mapped_pdf_fields": pdf_payload.mapped_fields,
                 "missing_template_fields": pdf_payload.missing_template_fields,

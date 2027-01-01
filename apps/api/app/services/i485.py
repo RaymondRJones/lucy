@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +10,6 @@ from sqlmodel import Session, select
 
 from app.content.admission_classes import UNSPECIFIC_STATUS_ANSWERS, normalize_class_of_admission
 from app.content.i485_questionnaire import I485_QUESTIONNAIRE, I485_QUESTIONNAIRE_VERSION, all_i485_questions
-from app.core.config import settings
 from app.models.entities import IntakeResponse, OCRStatus, UploadedDocument, utcnow
 from app.services.case_facts import enrich_case_fact_aliases, proposals_for_blank_answers, value_is_answered
 from app.services.intake import (
@@ -24,6 +22,7 @@ from app.services.intake import (
 )
 from app.services.pdf_fields import is_us_country
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
+from app.services.uploads import upload_path
 
 I485_STEP_PREFIX = "i485_ingestion:"
 I485_PROJECTION_STEP = "i485_projection"
@@ -90,8 +89,6 @@ I485_EXTRACTED_FIELD_TO_QUESTION_ID = {
     "beneficiary_current_zip": "beneficiary_current_zip",
     "beneficiary_address_since": "beneficiary_address_since",
     "beneficiary_prior_address_history": "beneficiary_prior_address_history",
-    "beneficiary_current_employer_or_school": "beneficiary_current_employer_or_school",
-    "beneficiary_current_occupation": "beneficiary_current_occupation",
     "beneficiary_employment_history": "beneficiary_employment_history",
     "beneficiary_ssn": "beneficiary_ssn",
     "beneficiary_current_marital_status": "beneficiary_current_marital_status",
@@ -191,8 +188,7 @@ def save_i485_page_answers(
 ) -> dict[str, Any]:
     """Saves one I-485 page and updates the case facts it projects to."""
     page_by_id = {page["id"]: page for page in I485_QUESTIONNAIRE}
-    page_ids = set(page_by_id)
-    if page_id not in page_ids:
+    if page_id not in page_by_id:
         raise ValueError("Unknown I-485 questionnaire page")
     answers = {question_id: _normalize_i485_answer(question_id, value) for question_id, value in answers.items()}
     check_case_values(build_i485_intake_projection(answers))
@@ -262,12 +258,7 @@ def build_i485_intake_projection(answers: dict[str, Any]) -> dict[str, Any]:
             if value_is_answered(mailing_address.get(key)):
                 projection[target] = mailing_address[key]
 
-    if projection.get("i485_family_category") == "spouse_us_citizen":
-        projection["beneficiary_location"] = projection.get("beneficiary_location") or "usa"
-    if answers.get("beneficiary_last_arrival_type") in {"admitted", "paroled"}:
-        projection["beneficiary_entered_us_legally"] = True
     if answers.get("beneficiary_last_arrival_type") == "without_admission":
-        projection["beneficiary_entered_us_legally"] = False
         projection["unlawful_entry"] = True
     _project_spouses(answers, projection)
     return enrich_case_fact_aliases(projection)
@@ -312,7 +303,8 @@ def _count_above(value: Any, minimum: int) -> bool:
         return False
 
 
-def _conditional_required_question_ids(answers: dict[str, Any]) -> set[str]:
+def conditional_required_i485_question_ids(answers: dict[str, Any]) -> set[str]:
+    """Returns the questions that earlier answers make required."""
     required_ids: set[str] = set()
     # Part 1, Item 12 is only for an applicant who was issued a Form I-94.
     if answers.get("beneficiary_last_arrival_type") != "without_admission":
@@ -352,12 +344,8 @@ def _conditional_required_question_ids(answers: dict[str, Any]) -> set[str]:
     return required_ids
 
 
-def conditional_required_i485_question_ids(answers: dict[str, Any]) -> set[str]:
-    """Returns the questions that earlier answers make required."""
-    return _conditional_required_question_ids(answers)
-
-
-def _risk_matches(value: Any, risk_when: Any) -> bool:
+def risk_matches(value: Any, risk_when: Any) -> bool:
+    """Returns whether an answer meets a question's risk_when rule."""
     if risk_when is None:
         return False
     if risk_when == "present":
@@ -395,13 +383,13 @@ def evaluate_i485_answers(answers: dict[str, Any]) -> dict[str, Any]:
         blocking_risk_codes=BLOCKING_RISK_CODES,
         outside_niche_risk_codes=OUTSIDE_NICHE_RISK_CODES,
         value_is_answered=value_is_answered,
-        risk_matches=_risk_matches,
+        risk_matches=risk_matches,
         risk_title=lambda question: "Answer needs review before using the standard I-485 flow",
         risk_description=lambda question: (
             f"The answer to '{question['label']}' is outside the expected first-marriage, "
             "U.S.-citizen-spouse, no-criminal-history profile."
         ),
-        conditional_required_ids=_conditional_required_question_ids,
+        conditional_required_ids=conditional_required_i485_question_ids,
     )
     return QuestionnaireRuleEngine().evaluate(answers, config)
 
@@ -541,15 +529,7 @@ def build_i485_answer_proposals_from_case_data(merged: dict[str, Any]) -> list[d
         if proposal:
             proposals.append(proposal)
 
-    seen: set[str] = set()
-    deduped: list[dict[str, Any]] = []
-    for proposal in proposals:
-        question_id = proposal["question_id"]
-        if question_id in seen:
-            continue
-        seen.add(question_id)
-        deduped.append(proposal)
-    return deduped
+    return proposals
 
 
 def _latest_i485_upload(
@@ -565,40 +545,27 @@ def _latest_i485_upload(
             raise ValueError("Selected upload is not marked as Form I-485")
         return upload
 
-    upload = session.exec(
-        select(UploadedDocument)
-        .where(
-            UploadedDocument.case_id == case_id,
-            UploadedDocument.upload_status == "confirmed",
-            UploadedDocument.checklist_item_code == "form_i485",
-        )
-        .order_by(UploadedDocument.updated_at.desc())
-    ).first()
-    if upload:
-        return upload
-
-    upload = session.exec(
-        select(UploadedDocument)
-        .where(
-            UploadedDocument.case_id == case_id,
-            UploadedDocument.upload_status == "confirmed",
-            UploadedDocument.document_type == "form_i485",
-        )
-        .order_by(UploadedDocument.updated_at.desc())
-    ).first()
-    if not upload:
-        raise ValueError("No confirmed I-485 upload was found for this case")
-    return upload
+    for column in (UploadedDocument.checklist_item_code, UploadedDocument.document_type):
+        upload = session.exec(
+            select(UploadedDocument)
+            .where(
+                UploadedDocument.case_id == case_id,
+                UploadedDocument.upload_status == "confirmed",
+                column == "form_i485",
+            )
+            .order_by(UploadedDocument.updated_at.desc())
+        ).first()
+        if upload:
+            return upload
+    raise ValueError("No confirmed I-485 upload was found for this case")
 
 
 def _refresh_upload_extraction_if_needed(upload: UploadedDocument) -> None:
     fields = upload.extracted_fields or {}
     if fields:
         return
-    if not upload.stored_filename:
-        return
-    path = Path(settings.upload_dir / upload.stored_filename)
-    if not path.exists() or path.suffix.lower() != ".pdf":
+    path = upload_path(upload)
+    if path is None or not path.exists() or path.suffix.lower() != ".pdf":
         return
 
     from app.services.ingestion import scan_document
@@ -751,7 +718,7 @@ def build_i485_form_fill_preview(session: Session, case_id: UUID) -> dict[str, A
     fields: list[dict[str, Any]] = []
     missing_required: list[dict[str, Any]] = []
     low_confidence_fields: list[dict[str, Any]] = []
-    conditional_required_ids = _conditional_required_question_ids(answers)
+    conditional_required_ids = conditional_required_i485_question_ids(answers)
     for page in I485_QUESTIONNAIRE:
         for question in page["questions"]:
             question_id = question["id"]

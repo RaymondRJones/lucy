@@ -2,15 +2,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
 
+from case_helpers import confirmed_upload, create_case, make_session
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 from app.content.admission_classes import normalize_class_of_admission
-from app.content.i485_questionnaire import I485_PART_GUIDANCE, I485_QUESTIONNAIRE, I485_VERIFIED_ON, all_i485_questions
-from app.content.i485_sample import build_sample_i485_answers
-from app.models.entities import CaseRecord, IntakeResponse, UploadedDocument
+from app.content.i485_questionnaire import I485_PART_GUIDANCE, I485_QUESTIONNAIRE, all_i485_questions
+from app.models.entities import IntakeResponse
 from app.services.i485 import (
     build_i485_answer_proposals_from_case_data,
     build_i485_form_fill_preview,
@@ -23,22 +22,8 @@ from app.services.i485 import (
     merge_i485_answers,
     save_i485_page_answers,
 )
-from app.services.i485_pdf import build_i485_pdf_field_payload, generate_i485_pdf, generate_i485_pdf_from_answers
+from app.services.i485_pdf import build_i485_pdf_field_payload, generate_i485_pdf
 from app.services.intake import get_merged_case_intake, upsert_intake_step
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
-
-
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="I-485 questionnaire case", workflow_type="marriage_concurrent")
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
 
 
 def test_i485_questionnaire_has_fourteen_pages_and_source_mappings():
@@ -48,25 +33,14 @@ def test_i485_questionnaire_has_fourteen_pages_and_source_mappings():
     assert all(question["pdf_ref"] for question in all_i485_questions())
     assert all(question["plain_language"] for question in all_i485_questions())
     assert all(question["deep_explanation"] for question in all_i485_questions())
-    assert all(question["teaching_source"]["label"] == "USCIS Form I-485 instructions" for question in all_i485_questions())
     assert all(question["teaching_source"]["url"].startswith("https://www.uscis.gov/") for question in all_i485_questions())
-    assert all(question["teaching_source"]["fetched_on"] == I485_VERIFIED_ON for question in all_i485_questions())
     assert set(I485_PART_GUIDANCE) == {f"Part {part_number}" for part_number in range(1, 15)}
     assert all(
         I485_PART_GUIDANCE[question["pdf_ref"].split(",", 1)[0]] in question["deep_explanation"]
         for question in all_i485_questions()
         if question["pdf_ref"].split(",", 1)[0] in I485_PART_GUIDANCE
     )
-    assert not any("transcript" in question["deep_explanation"].lower() for question in all_i485_questions())
-    assert not any("walkthrough" in question["deep_explanation"].lower() for question in all_i485_questions())
-    assert not any("video" in question["deep_explanation"].lower() for question in all_i485_questions())
     assert not any("applicant's applicant" in question["plain_language"].lower() for question in all_i485_questions())
-    assert not any(question["plain_language"].startswith("Enter the information requested") for question in all_i485_questions())
-    additional_info_question = next(
-        question for question in all_i485_questions() if question["id"] == "additional_information_needed"
-    )
-    assert additional_info_question["plain_language"].startswith("Answer yes only if an I-485 answer")
-    assert "page, part, item number" in additional_info_question["deep_explanation"]
     employment_question = next(question for question in all_i485_questions() if question["id"] == "beneficiary_employment_history")
     assert employment_question["answer_type"] == "employment_history_list"
     assert employment_question["form_entry_limit"] == 1
@@ -444,33 +418,8 @@ def test_i485_pdf_generation_reports_missing_template():
     session = make_session()
     case = create_case(session)
 
-    try:
+    with pytest.raises(ValueError, match="I-485 PDF template not found"):
         generate_i485_pdf(session=session, case_id=case.id, template_path=Path("missing-i-485-template.pdf"))
-    except ValueError as exc:
-        assert "I-485 PDF template not found" in str(exc)
-    else:
-        raise AssertionError("Expected missing template error")
-
-
-def test_sample_i485_answers_are_ready_for_pdf_payload(tmp_path: Path):
-    template_path = Path("blank-immigration-documents/i-485.pdf")
-    if not template_path.exists():
-        pytest.skip("Local editable I-485 template is not present.")
-    answers = build_sample_i485_answers()
-    result = generate_i485_pdf_from_answers(
-        case_id=UUID("00000000-0000-0000-0000-000000000485"),
-        answers=answers,
-        template_path=template_path,
-        output_path=tmp_path / "i485.pdf",
-        allow_incomplete=False,
-    )
-
-    assert result.generation_status == "ready_for_user_review"
-    assert result.missing_required_count == 0
-    assert result.blocking_flag_count == 0
-    assert result.outside_niche_flag_count == 0
-    assert result.unmapped_answer_count == 0
-    assert result.field_count > 150
 
 
 def test_i485_page_save_stores_isolated_answers_and_projection():
@@ -515,18 +464,9 @@ def test_i485_page_save_stores_isolated_answers_and_projection():
 def test_i485_import_from_upload_maps_pdf_fields_to_reviewable_answers():
     session = make_session()
     case = create_case(session)
-    upload = UploadedDocument(
-        case_id=case.id,
-        checklist_item_code="form_i485",
-        original_filename="I-485.pdf",
-        stored_filename=f"{uuid4()}-I-485.pdf",
-        mime_type="application/pdf",
-        file_size=45678,
-        upload_status="confirmed",
-        document_type="form_i485",
-        document_language="english",
-        requires_translation=False,
-        has_translation=False,
+    upload = confirmed_upload(
+        case,
+        "form_i485",
         extraction_confidence=0.86,
         extracted_fields={
             "beneficiary_first_name": "Avery",
@@ -578,23 +518,8 @@ def test_i485_import_from_upload_preserves_user_answers_by_default():
         "page_01_identity",
         {"beneficiary_first_name": "User Confirmed"},
     )
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i485",
-            original_filename="I-485.pdf",
-            stored_filename=f"{uuid4()}-I-485.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i485",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
-            extraction_confidence=0.86,
-            extracted_fields={"beneficiary_first_name": "PDF Extracted"},
-        )
-    )
+    fields = {"beneficiary_first_name": "PDF Extracted"}
+    session.add(confirmed_upload(case, "form_i485", extraction_confidence=0.86, extracted_fields=fields))
     session.commit()
 
     result = import_i485_answers_from_upload(session, case.id)

@@ -4,7 +4,7 @@
 // so they never touch storage/ or a server that is already running. Extra arguments go to Playwright.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -37,9 +37,6 @@ const [apiPort, webPort] = await freePorts();
 const apiUrl = `http://localhost:${apiPort}`;
 const webUrl = `http://localhost:${webPort}`;
 const dataDir = mkdtempSync(path.join(os.tmpdir(), "lucy-web-tests-"));
-for (const folder of ["uploads", "generated"]) {
-  mkdirSync(path.join(dataDir, folder));
-}
 
 // Next.js points these at whichever folder it last built into, so put them back afterward.
 const nextFiles = ["next-env.d.ts", "tsconfig.json"].map((name) => path.join(WEB_DIR, name));

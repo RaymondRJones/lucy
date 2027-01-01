@@ -72,28 +72,34 @@ def whole_number(value: Any) -> int | None:
     return int(number) if number is not None and number.is_integer() else None
 
 
-def _copy_first(values: dict[str, Any], target: str, *sources: str) -> None:
-    if value_is_answered(values.get(target)):
-        return
-    for source in sources:
-        value = values.get(source)
-        if value_is_answered(value):
-            values[target] = value
-            return
+def valid_positive_integer(value: Any) -> bool:
+    """Returns whether a value is a whole number above zero, with no other text."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value > 0
+    if isinstance(value, str):
+        return value.strip().isdigit() and int(value.strip()) > 0
+    return False
+
+
+def _copy_if_blank(values: dict[str, Any], target: str, source: str) -> None:
+    if not value_is_answered(values.get(target)) and value_is_answered(values.get(source)):
+        values[target] = values[source]
 
 
 def _mirror_pair(values: dict[str, Any], first: str, second: str) -> None:
-    _copy_first(values, first, second)
-    _copy_first(values, second, first)
+    _copy_if_blank(values, first, second)
+    _copy_if_blank(values, second, first)
 
 
 def _compose_current_address(values: dict[str, Any]) -> None:
     parts = [
         values.get("beneficiary_current_address_line1"),
         values.get("beneficiary_current_address_line2"),
-        values.get("beneficiary_current_city") or values.get("beneficiary_current_address_city"),
-        values.get("beneficiary_current_state") or values.get("beneficiary_current_address_state"),
-        values.get("beneficiary_current_zip") or values.get("beneficiary_current_address_postal_code"),
+        values.get("beneficiary_current_city"),
+        values.get("beneficiary_current_state"),
+        values.get("beneficiary_current_zip"),
     ]
     if not value_is_answered(values.get("beneficiary_current_address")) and any(value_is_answered(part) for part in parts):
         values["beneficiary_current_address"] = ", ".join(
@@ -107,15 +113,8 @@ def _copy_physical_to_mailing(values: dict[str, Any]) -> None:
     mailing_street = values.get("beneficiary_mailing_address_line1")
     if value_is_answered(mailing_street) and not same_street(mailing_street, values.get("beneficiary_current_address_line1")):
         return
-    for target, sources in {
-        "beneficiary_mailing_address_line1": ("beneficiary_current_address_line1",),
-        "beneficiary_mailing_address_line2": ("beneficiary_current_address_line2",),
-        "beneficiary_mailing_city": ("beneficiary_current_city", "beneficiary_current_address_city"),
-        "beneficiary_mailing_state": ("beneficiary_current_state", "beneficiary_current_address_state"),
-        "beneficiary_mailing_zip": ("beneficiary_current_zip", "beneficiary_current_address_postal_code"),
-        "beneficiary_mailing_country": ("beneficiary_current_country", "beneficiary_current_address_country"),
-    }.items():
-        _copy_first(values, target, *sources)
+    for suffix in ("address_line1", "address_line2", "city", "state", "zip", "country"):
+        _copy_if_blank(values, f"beneficiary_mailing_{suffix}", f"beneficiary_current_{suffix}")
 
 
 def same_street(first: Any, second: Any) -> bool:
@@ -202,7 +201,6 @@ def _copy_address_object(values: dict[str, Any], source: str, prefix: str) -> No
         for source_key in source_keys:
             value = address.get(source_key)
             if value_is_answered(value):
-                _copy_first(values, f"{prefix}_{target_suffix}", source_key)
                 if not value_is_answered(values.get(f"{prefix}_{target_suffix}")):
                     values[f"{prefix}_{target_suffix}"] = value
                 break
@@ -237,7 +235,7 @@ def _compose_petitioner_address(values: dict[str, Any]) -> None:
 
 def _carry_old_marriage_place(values: dict[str, Any]) -> None:
     """Reads the prescreen's earlier marriage place answers, which no form used."""
-    _copy_first(values, "marriage_place_city", "marriage_city")
+    _copy_if_blank(values, "marriage_place_city", "marriage_city")
     place = values.get("marriage_state_country")
     if isinstance(place, str) and place.count(",") == 1:
         state, country = (part.strip() for part in place.split(","))
@@ -312,7 +310,7 @@ def _derive_happy_path_fields(values: dict[str, Any]) -> None:
             ("petitioner_spouse1_first_name", "beneficiary_first_name"),
             ("petitioner_spouse1_middle_name", "beneficiary_middle_name"),
         ):
-            _copy_first(values, target, source)
+            _copy_if_blank(values, target, source)
     if values.get("first_marriage_for_both") is True:
         if not value_is_answered(values.get("beneficiary_marriage_count")):
             values["beneficiary_marriage_count"] = 1

@@ -82,23 +82,18 @@ CLASS_OF_ADMISSION_OPTIONS = [
     {"value": "PAR", "label": "PAR parole class shown on I-94"},
 ]
 
-_CLASS_OF_ADMISSION_VALUES = {option["value"] for option in CLASS_OF_ADMISSION_OPTIONS}
+_CLASS_BY_COMPACT_CODE = {option["value"].replace("-", ""): option["value"] for option in CLASS_OF_ADMISSION_OPTIONS}
 
 
 def normalize_class_of_admission(value: object) -> str:
     """Returns a class of admission in its standard form, such as B-2."""
     raw = str(value or "").strip().upper()
-    if not raw:
-        return ""
     compact = raw.replace(" ", "").replace("_", "-")
     if compact in {"PAROLEE", "NOSTATUS", "NO-STATUS"}:
         return "parolee" if compact == "PAROLEE" else "no status"
-    if compact in _CLASS_OF_ADMISSION_VALUES:
-        return compact
-    no_hyphen = compact.replace("-", "")
-    for option in CLASS_OF_ADMISSION_OPTIONS:
-        if option["value"].replace("-", "") == no_hyphen:
-            return option["value"]
+    known_class = _CLASS_BY_COMPACT_CODE.get(compact.replace("-", ""))
+    if known_class:
+        return known_class
     # A typed description keeps its own words: without spaces it would print as one word.
     return str(value).strip() if " " in raw else compact
 

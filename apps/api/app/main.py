@@ -22,7 +22,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title=settings.app_name,
+    title="Lucy API",
     version="0.1.0",
     lifespan=lifespan,
     description="Lucy API for a local, marriage-based I-485 packet workspace.",
@@ -40,7 +40,7 @@ def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
     )
 
 
-app.include_router(router, prefix=settings.api_prefix)
+app.include_router(router, prefix="/api/v1")
 
 
 @app.get("/health")

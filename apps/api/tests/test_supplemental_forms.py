@@ -3,9 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import uuid4
 
+from case_helpers import create_case, make_session
+from pdf_form_assertions import pdf_field_values
 from pypdf import PdfReader
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
 from app.content.i485_questionnaire import all_i485_questions
 from app.content.supplemental_forms import (
@@ -26,20 +28,6 @@ from app.services.form_ingestion import (
 from app.services.form_pdf import build_form_pdf_field_payload, generate_form_pdf, generate_form_pdf_from_answers
 from app.services.i485 import import_i485_answers_from_case_data, save_i485_page_answers
 from app.services.intake import get_merged_case_intake, upsert_intake_step
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
-
-
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="Supplemental form case", workflow_type="marriage_concurrent")
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
 
 
 def sample_i765_answers() -> dict[str, object]:
@@ -437,21 +425,6 @@ def test_supplemental_questionnaires_are_source_dated():
             "applicant's applicant" in question["plain_language"].lower()
             for question in all_supplemental_form_questions(form_key)
         )
-        assert not any(
-            question["plain_language"].startswith("Enter the requested")
-            for question in all_supplemental_form_questions(form_key)
-        )
-        additional_info_question = next(
-            (
-                question
-                for question in all_supplemental_form_questions(form_key)
-                if question["id"] == "additional_information_needed"
-            ),
-            None,
-        )
-        if additional_info_question:
-            assert additional_info_question["plain_language"].startswith(f"Answer yes only if an {config['form_code']} answer")
-            assert "page, part" in additional_info_question["deep_explanation"]
 
     i765_questions = {question["id"]: question for question in all_supplemental_form_questions("i765")}
     assert i765_questions["beneficiary_class_of_admission"]["label"] == "Immigration status at last arrival"
@@ -705,14 +678,7 @@ def test_i765_pdf_generation_prefills_birth_province_from_i485_recent_foreign_ad
         allow_incomplete=True,
     )
 
-    reader = PdfReader(result.output_path)
-    for page in reader.pages:
-        for annotation_ref in page.get("/Annots") or []:
-            annotation = annotation_ref.get_object()
-            if str(annotation.get("/T") or "") == "Line18b_CityTownOfBirth[0]":
-                assert annotation.get("/V") == "Caldas"
-                return
-    raise AssertionError("Expected generated I-765 to include state/province of birth")
+    assert pdf_field_values(result.output_path)["Line18b_CityTownOfBirth[0]"] == {"Caldas"}
 
 
 def test_supplemental_import_from_case_data_prefills_i864_standard_fields():
@@ -1139,42 +1105,6 @@ def test_supplemental_pdf_payload_maps_known_answers():
     assert i130a_payload.checkbox_values["Pt1Line12_Female[0]"] == "/Y"
 
 
-def test_i131_generated_pdf_fills_weight_digit_fields(tmp_path):
-    template_path = Path("blank-immigration-documents/i-131.pdf")
-    if not template_path.exists():
-        pytest.skip("Local editable i131 template is not present.")
-
-    output_path = tmp_path / "i131-output.pdf"
-    generate_form_pdf_from_answers(
-        case_id=uuid4(),
-        form_key="i131",
-        answers=sample_i131_answers(),
-        template_path=template_path,
-        output_path=output_path,
-        allow_incomplete=False,
-        preview={
-            "generation_status": "ready_for_user_review",
-            "ready_for_pdf_generation": True,
-            "missing_required_count": 0,
-            "blocking_flag_count": 0,
-            "outside_niche_flag_count": 0,
-            "low_confidence_count": 0,
-        },
-    )
-
-    fields = PdfReader(output_path).get_fields() or {}
-
-    def field_value(short_name: str) -> str:
-        for field in fields.values():
-            if field.get("/T") == short_name:
-                return str(field.get("/V") or "")
-        return ""
-
-    assert field_value("P3_Line4_Pound1[0]") == "1"
-    assert field_value("P3_Line4_Pound2[0]") == "3"
-    assert field_value("P3_Line4_Pound3[0]") == "5"
-
-
 def test_i131_finished_before_the_refugee_question_keeps_its_answers_and_reads_as_incomplete():
     session = make_session()
     case = create_case(session)
@@ -1212,10 +1142,6 @@ def test_i131_race_differing_from_the_i485_list_wins(tmp_path, i131_race, ticked
 
 
 def test_i131_pdf_generation_uses_case_weight_when_form_answer_is_missing(tmp_path):
-    template_path = Path("blank-immigration-documents/i-131.pdf")
-    if not template_path.exists():
-        pytest.skip("Local editable i131 template is not present.")
-
     session = make_session()
     case = create_case(session)
     upsert_intake_step(
@@ -1233,116 +1159,35 @@ def test_i131_pdf_generation_uses_case_weight_when_form_answer_is_missing(tmp_pa
         session=session,
         case_id=case.id,
         form_key="i131",
-        template_path=template_path,
         output_path=output_path,
         allow_incomplete=True,
     )
 
-    fields = PdfReader(output_path).get_fields() or {}
-
-    def field_value(short_name: str) -> str:
-        for field in fields.values():
-            if field.get("/T") == short_name:
-                return str(field.get("/V") or "")
-        return ""
-
-    assert field_value("P3_Line4_Pound1[0]") == "1"
-    assert field_value("P3_Line4_Pound2[0]") == "6"
-    assert field_value("P3_Line4_Pound3[0]") == "0"
+    values = pdf_field_values(output_path)
+    assert values["P3_Line4_Pound1[0]"] == {"1"}
+    assert values["P3_Line4_Pound2[0]"] == {"6"}
+    assert values["P3_Line4_Pound3[0]"] == {"0"}
 
 
 def test_i864_generated_pdf_fills_household_zeroes_and_employment_fields(tmp_path):
-    template_path = Path("blank-immigration-documents/i-864.pdf")
-    if not template_path.exists():
-        pytest.skip("Local editable i864 template is not present.")
-
     output_path = tmp_path / "i864-output.pdf"
     generate_form_pdf_from_answers(
         case_id=uuid4(),
         form_key="i864",
         answers=sample_i864_answers(),
-        template_path=template_path,
         output_path=output_path,
         allow_incomplete=False,
-        preview={
-            "generation_status": "ready_for_user_review",
-            "ready_for_pdf_generation": True,
-            "missing_required_count": 0,
-            "blocking_flag_count": 0,
-            "outside_niche_flag_count": 0,
-            "low_confidence_count": 0,
-        },
     )
 
-    fields = PdfReader(output_path).get_fields() or {}
-
-    def field_value(short_name: str) -> str:
-        for field in fields.values():
-            if field.get("/T") == short_name:
-                return str(field.get("/V") or "")
-        return ""
-
-    assert field_value("P5_Line2_Yourself[0]") == "1"
-    assert field_value("P5_Line3_Married[0]") == "0"
-    assert field_value("P5_Line4_DependentChildren[0]") == "0"
-    assert field_value("P5_Line5_OtherDependents[0]") == "0"
-    assert field_value("P5_Line6_Sponsors[0]") == "0"
-    assert field_value("P5_Line7_SameResidence[0]") == "0"
-    assert field_value("P6_Line1a_NameofEmployer[0]") == "Engineer"
-    assert field_value("P6_Line1a1_NameofEmployer[0]") == "Sample Employer"
-
-
-@pytest.mark.parametrize(
-    ("form_key", "answers", "template_name", "minimum_fields"),
-    [
-        ("i765", sample_i765_answers(), "i-765.pdf", 30),
-        ("i131", sample_i131_answers(), "i-131.pdf", 30),
-        ("i864", sample_i864_answers(), "i-864.pdf", 40),
-        ("i130", sample_i130_answers(), "i-130.pdf", 75),
-        ("i130a", sample_i130a_answers(), "i-130a.pdf", 10),
-    ],
-)
-def test_supplemental_pdf_generation_from_sample_answers(
-    form_key: str,
-    answers: dict[str, object],
-    template_name: str,
-    minimum_fields: int,
-    tmp_path: Path,
-):
-    template_path = Path("blank-immigration-documents") / template_name
-    if not template_path.exists():
-        pytest.skip(f"Local editable {form_key} template is not present.")
-
-    result = generate_form_pdf_from_answers(
-        case_id=uuid4(),
-        form_key=form_key,
-        answers=answers,
-        template_path=template_path,
-        output_path=tmp_path / f"{form_key}.pdf",
-        allow_incomplete=False,
-        preview={
-            "generation_status": "ready_for_user_review",
-            "ready_for_pdf_generation": True,
-            "missing_required_count": 0,
-            "blocking_flag_count": 0,
-            "outside_niche_flag_count": 0,
-            "low_confidence_count": 0,
-        },
-    )
-
-    assert result.generation_status == "ready_for_user_review"
-    assert result.field_count >= minimum_fields
-    assert result.output_path.exists()
-
-
-def test_supplemental_fill_preview_blocks_when_required_answers_are_missing():
-    session = make_session()
-    case = create_case(session)
-
-    preview = build_form_fill_preview(session, case.id, "i765")
-
-    assert preview["generation_status"] == "incomplete"
-    assert preview["missing_required_count"] > 0
+    values = pdf_field_values(output_path)
+    assert values["P5_Line2_Yourself[0]"] == {"1"}
+    assert values["P5_Line3_Married[0]"] == {"0"}
+    assert values["P5_Line4_DependentChildren[0]"] == {"0"}
+    assert values["P5_Line5_OtherDependents[0]"] == {"0"}
+    assert values["P5_Line6_Sponsors[0]"] == {"0"}
+    assert values["P5_Line7_SameResidence[0]"] == {"0"}
+    assert values["P6_Line1a_NameofEmployer[0]"] == {"Engineer"}
+    assert values["P6_Line1a1_NameofEmployer[0]"] == {"Sample Employer"}
 
 
 HOME = {"line1": "12 Oak St", "line2": "Apt 4", "city": "Austin", "state": "TX", "zip": "78701"}

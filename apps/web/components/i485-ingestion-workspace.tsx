@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import {
@@ -27,7 +27,18 @@ import {
   SelectControl,
   StructuredAddressControl,
 } from "@/components/structured-answer-controls";
-import { LoadingState, YesNoControl, PageHeader, StatusMessage, buttonClass, cardClass, eyebrowClass } from "@/components/ui";
+import {
+  LoadingState,
+  YesNoControl,
+  PageHeader,
+  StatusMessage,
+  buttonClass,
+  cardClass,
+  cx,
+  eyebrowClass,
+  questionInputClass,
+  textareaClass,
+} from "@/components/ui";
 import {
   apiUrl,
   generateI485Pdf,
@@ -41,6 +52,7 @@ import {
 } from "@/lib/api";
 import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import { forgetFormStatuses } from "@/lib/form-status";
+import { fieldValue, formatStatus } from "@/lib/format";
 import { useUnsavedChangesGuard } from "@/lib/unsaved-changes";
 import {
   manualFlagCountForPage,
@@ -49,13 +61,7 @@ import {
   normalizeManualQuestionFlags,
   type ManualQuestionFlags,
 } from "@/lib/manual-question-flags";
-import {
-  ensurePacketFormOption,
-  nextPacketFormOption,
-  packetFormHref,
-  packetFormsForIncluded,
-  type PacketFormFlowOption,
-} from "@/lib/packet-form-flow";
+import { ensurePacketFormOption, nextPacketFormOption, packetFormHref, packetFormsForIncluded } from "@/lib/packet-form-flow";
 import type {
   CaseSummary,
   I485Flag,
@@ -69,26 +75,11 @@ import type {
 } from "@/lib/types";
 const MISSING_REQUIRED_DISPLAY_LIMIT = 5;
 
-function classNames(...values: Array<string | false | null | undefined>) {
-  return values.filter(Boolean).join(" ");
-}
-
-function formatStatus(value: string) {
-  return value.replaceAll("_", " ");
-}
-
-function fieldValue(value: unknown) {
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  return "";
-}
-
 function isChecked(value: unknown, option: string) {
   return Array.isArray(value) && value.includes(option);
 }
 
-function normalizeInputValue(question: I485Question, rawValue: string | boolean | string[]) {
+function normalizeInputValue(question: I485Question, rawValue: string) {
   if (question.answer_type === "number") {
     if (rawValue === "") {
       return "";
@@ -217,7 +208,7 @@ function QuestionControl({
         value={fieldValue(value)}
         onChange={(event) => onChange(event.target.value)}
         rows={3}
-        className="w-full rounded-lg border border-line-strong bg-white px-3 py-2 text-sm leading-6 text-ink transition-colors hover:border-ink/40"
+        className={textareaClass}
       />
     );
   }
@@ -229,7 +220,7 @@ function QuestionControl({
       type={inputType}
       value={fieldValue(value)}
       onChange={(event) => onChange(normalizeInputValue(question, event.target.value))}
-      className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
+      className={questionInputClass}
     />
   );
 }
@@ -242,14 +233,11 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
   // Missing answers are highlighted only on pages the user has saved or left, not on first view.
   const [attemptedPageIds, setAttemptedPageIds] = useState<Set<string>>(new Set());
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
-  const [answerSources, setAnswerSources] = useState<I485IngestionState["answer_sources"]>({});
   const [manualFlags, setManualFlags] = useState<ManualQuestionFlags>({});
-  const [flags, setFlags] = useState<I485Flag[]>([]);
+  const [savedState, setSavedState] = useState<I485IngestionState | null>(null);
   const [fillPreview, setFillPreview] = useState<I485FormFillPreview | null>(null);
   const [generatedPdf, setGeneratedPdf] = useState<I485PdfGenerateResponse | null>(null);
   const [prescreen, setPrescreen] = useState<PrescreenState | null>(null);
-  const [completionPct, setCompletionPct] = useState(0);
-  const [readiness, setReadiness] = useState("not_loaded");
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   // Answers stay locked until the saved ones have loaded, so a late reply cannot replace what was typed.
@@ -282,12 +270,9 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
           if (cancelled) {
             return;
           }
+          setSavedState(state);
           setAnswers(state.answers);
-          setAnswerSources(state.answer_sources);
           setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
-          setFlags(state.evaluation.flags);
-          setCompletionPct(state.evaluation.completion_pct);
-          setReadiness(state.evaluation.readiness);
           return getI485FormFillPreview(storedCaseId).then((preview) => {
             if (!cancelled) {
               setFillPreview(preview);
@@ -317,12 +302,9 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
           return;
         }
         forgetFormStatuses(caseId);
+        setSavedState(result.state);
         setAnswers(result.state.answers);
-        setAnswerSources(result.state.answer_sources);
         setManualFlags(normalizeManualQuestionFlags(result.state.manual_flags));
-        setFlags(result.state.evaluation.flags);
-        setCompletionPct(result.state.evaluation.completion_pct);
-        setReadiness(result.state.evaluation.readiness);
         getI485FormFillPreview(caseId)
           .then((preview) => setFillPreview(preview))
           .catch((error) => setMessage(error instanceof Error ? error.message : "Could not refresh I-485 fill preview."));
@@ -343,51 +325,27 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
   useUnsavedChangesGuard(isDirty);
 
   function applyState(state: I485IngestionState) {
+    setSavedState(state);
     setAnswers(state.answers);
+    setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
     setIsDirty(false);
     if (caseId) {
       forgetFormStatuses(caseId);
-    }
-    setAnswerSources(state.answer_sources);
-    setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
-    setFlags(state.evaluation.flags);
-    setCompletionPct(state.evaluation.completion_pct);
-    setReadiness(state.evaluation.readiness);
-    if (caseId) {
       refreshPreview(caseId);
     }
   }
 
-  const selectedPage = useMemo<I485QuestionnairePage | null>(() => {
-    return questionnaire?.pages.find((page) => page.id === selectedPageId) ?? null;
-  }, [questionnaire, selectedPageId]);
-
-  const pageFlags = useMemo(() => {
-    if (!selectedPage) {
-      return [];
-    }
-    const questionIds = new Set(selectedPage.questions.map((question) => question.id));
-    return flags.filter((flag) => questionIds.has(flag.question_id));
-  }, [flags, selectedPage]);
-
-  const manualReviewItems = useMemo(() => manualFlagSummaries(questionnaire?.pages ?? [], manualFlags), [
-    manualFlags,
-    questionnaire,
-  ]);
-  const missingRequiredItems = useMemo(() => fillPreview?.missing_required ?? [], [fillPreview]);
-  const visibleMissingRequiredItems = useMemo(
-    () => missingRequiredItems.slice(0, MISSING_REQUIRED_DISPLAY_LIMIT),
-    [missingRequiredItems],
-  );
-  const hiddenMissingRequiredCount = Math.max(missingRequiredItems.length - visibleMissingRequiredItems.length, 0);
-  const missingRequiredQuestionIds = useMemo(
-    () => new Set(missingRequiredItems.map((item) => item.question_id)),
-    [missingRequiredItems],
-  );
-  const formFlowOptions = useMemo<PacketFormFlowOption[]>(() => {
-    return ensurePacketFormOption(packetFormsForIncluded(prescreen?.evaluation.included_forms), "i485");
-  }, [prescreen]);
-  const nextFormOption = useMemo(() => nextPacketFormOption(formFlowOptions, "i485"), [formFlowOptions]);
+  const completionPct = savedState?.evaluation.completion_pct ?? 0;
+  const selectedPage = questionnaire?.pages.find((page) => page.id === selectedPageId) ?? null;
+  const pageQuestionIds = new Set(selectedPage?.questions.map((question) => question.id));
+  const pageFlags = savedState?.evaluation.flags.filter((flag) => pageQuestionIds.has(flag.question_id)) ?? [];
+  const manualReviewItems = manualFlagSummaries(questionnaire?.pages ?? [], manualFlags);
+  const missingRequiredItems = fillPreview?.missing_required ?? [];
+  const visibleMissingRequiredItems = missingRequiredItems.slice(0, MISSING_REQUIRED_DISPLAY_LIMIT);
+  const hiddenMissingRequiredCount = missingRequiredItems.length - visibleMissingRequiredItems.length;
+  const missingRequiredQuestionIds = new Set(missingRequiredItems.map((item) => item.question_id));
+  const formFlowOptions = ensurePacketFormOption(packetFormsForIncluded(prescreen?.evaluation.included_forms), "i485");
+  const nextFormOption = nextPacketFormOption(formFlowOptions, "i485");
   const isFormComplete = completionPct === 100 && !missingRequiredItems.length;
 
   function updateAnswer(questionId: string, value: unknown) {
@@ -532,7 +490,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       return;
     }
     startTransition(async () => {
-      await generateI485Pdf(caseId, { allow_incomplete: true })
+      await generateI485Pdf(caseId)
         .then((result) => {
           setGeneratedPdf(result);
           setMessage(`Generated draft I-485 PDF at ${result.generated_pdf}.`);
@@ -619,7 +577,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       ) : null}
 
 
-      {!caseId ? <CaseBar caseId="" onSelect={selectCase} disabled={isPending} /> : null}
+      {!caseId ? <CaseBar onSelect={selectCase} disabled={isPending} /> : null}
 
       <MissingAnswers
         items={visibleMissingRequiredItems}
@@ -641,7 +599,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
           selectedId={selectedPageId}
           onSelect={goToPage}
           completionPct={completionPct}
-          statusLabel={formatStatus(readiness)}
+          statusLabel={formatStatus(savedState?.evaluation.readiness ?? "not_loaded")}
           stats={
             fillPreview
               ? [
@@ -654,7 +612,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
           }
         />
 
-        <section id="form-page" aria-labelledby="form-page-heading" className={classNames(cardClass, "scroll-mt-24 p-5 md:p-6")}>
+        <section id="form-page" aria-labelledby="form-page-heading" className={cx(cardClass, "scroll-mt-24 p-5 md:p-6")}>
           {selectedPage ? (
             <>
               <div className="mb-5">
@@ -671,7 +629,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
               {pageFlags.length ? (
                 <div className="mb-5 grid gap-2">
                   {pageFlags.map((flag) => (
-                    <div key={`${flag.question_id}-${flag.code}`} className={classNames("rounded-lg border px-4 py-3 text-sm", flagTone(flag))}>
+                    <div key={`${flag.question_id}-${flag.code}`} className={cx("rounded-lg border px-4 py-3 text-sm", flagTone(flag))}>
                       <p className="font-semibold capitalize">{formatStatus(flag.code)}</p>
                       <p className="mt-1 leading-6">{flag.description}</p>
                     </div>
@@ -691,7 +649,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
                     flagged={Boolean(manualFlags[question.id])}
                     plainLanguage={question.plain_language}
                     meta={question.pdf_ref}
-                    source={sourceLabel(answerSources[question.id])}
+                    source={sourceLabel(savedState?.answer_sources[question.id])}
                     actions={
                       <>
                         <ComeBackToggle

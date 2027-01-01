@@ -194,23 +194,16 @@ npm run inspect:case -- --case-id <case-id>
 The full output includes saved intake steps, merged intake, projected people/marriage facts, checklist
 items, uploads with extracted fields, QA issues, and recent audit logs.
 
-The `/review` page links into checklist-backed G-1450 payment PDF generation and packet assembly. The
-`/packet-assembly` page can also generate those payment PDFs during full packet assembly or include a
-confirmed uploaded `payment_g1450` PDF when the filer brings their own signed Form G-1450. The same
-generator is still available as a local JSON-based debugging command documented in
-[docs/DEVELOPER_CLI.md](docs/DEVELOPER_CLI.md).
+Add card or bank payment details on the Print packet page (`/packet-assembly`) to put Form G-1450 or G-1650 in the packet, or
+upload your own signed Form G-1450. For debugging, [docs/DEVELOPER_CLI.md](docs/DEVELOPER_CLI.md) documents a command that
+fills Form G-1450 from a JSON file.
 
-## What is implemented
+## Web pages
 
-- FastAPI service with case, intake, checklist, upload, QA, and content endpoints
-- SQLite-backed local persistence using SQLModel
-- rules engine for a standard marriage-based concurrent filing flow
-- simple `/` start/resume page, `/prescreen` guided branching workspace, `/ingestion` compatibility route, and `/review` checklist/review handoff
-- Next.js guided ingestion workspace, aligned to `branching-logic.md`, that branches the happy-path case,
-  supports grouped answer blocks and smart defaults, eliminates non-applicable questions/forms, and flags unusual answers for review
-- Next.js dashboard for expanded intake, checklist generation, uploads, QA, and Colombia guidance
-- isolated `/i485-ingestion` page backed by a source-dated 14-page I-485 questionnaire map, PDF answer import, fill preview, and risk/outside-niche flagging
-- stored YouTube teaching transcripts in `docs/youtube-transcripts/` for future plain-language form guidance reference
-- isolated `/form-ingestion?form=i130`, `/form-ingestion?form=i130a`, `/form-ingestion?form=i765`, `/form-ingestion?form=i131`, and `/form-ingestion?form=i864` pages backed by source-dated question maps, fill previews, local PDF draft generation, and generated-PDF open links
-- public explainer, workflow, pricing, and legal-boundary pages
-- backend tests for checklist and QA logic
+- `/` start or resume a case
+- `/prescreen` guided questions that decide which forms apply
+- `/i485-ingestion` Form I-485 questions, PDF import, and draft PDF
+- `/form-ingestion?form=<form>` the same for `i130`, `i130a`, `i765`, `i131`, and `i864`
+- `/manage-tasks` evidence checklist
+- `/review` what is left before printing
+- `/packet-assembly` payment details and the printable packet

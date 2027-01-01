@@ -99,9 +99,6 @@ class Profile:
     def __getitem__(self, key: str) -> Any:
         return self.answers[key]
 
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.answers.get(key, default)
-
 
 def _date_between(rng: random.Random, start: date, end: date) -> str:
     return (start + timedelta(days=rng.randrange((end - start).days))).isoformat()
@@ -398,10 +395,6 @@ def build_profile(seed: int) -> Profile:
             "g1145_last_name": beneficiary_last,
             "g1145_first_name": beneficiary_first,
             "g1145_middle_name": beneficiary_middle,
-        }
-    )
-    answers.update(
-        {
             "petitioner_a_number": "",
             "petitioner_uscis_online_account_number": _digits(rng, 12),
             "petitioner_other_last_name": f"{petitioner_last}-Hale",

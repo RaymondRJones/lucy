@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.content.admission_classes import normalize_class_of_admission
 from app.content.family_questionnaires import (
@@ -20,8 +20,6 @@ from app.content.family_questionnaires import (
     I130_QUESTIONNAIRE_VERSION,
     I130A_OFFICIAL_PDF_URL,
     I130A_QUESTIONNAIRE_VERSION,
-    all_i130_questions,
-    all_i130a_questions,
 )
 from app.content.i485_questionnaire import (
     I485_OFFICIAL_PDF_URL,
@@ -36,7 +34,7 @@ from app.content.i864_poverty_guidelines import (
     I864P_REGION_BY_STATE,
     I864P_SOURCES,
 )
-from app.content.supplemental_forms import get_supplemental_form_config
+from app.content.supplemental_forms import all_supplemental_form_questions, get_supplemental_form_config
 from app.content.uscis_requirements import USCIS_REQUIREMENTS, VERIFIED_ON
 from app.models.entities import UploadedDocument
 from app.services.case_facts import decimal_number, value_is_answered
@@ -61,28 +59,15 @@ TEMPLATE_FILENAME_CANDIDATES = {
 }
 DEFAULT_VALIDATION_SCOPE = ("form_i485", "form_i864")
 SUPPORTED_FORM_CODES = {"form_i130", "form_i130a", "form_i131", "form_i485", "form_i765", "form_i864", "form_g1145"}
-ROADMAP_FORM_CODES = ("form_i130", "form_i130a", "form_i765", "form_i131", "form_g1145")
+SEVERITIES = ("blocking", "important", "recommended")
 
 REQUIREMENTS_BY_CODE = {str(requirement["code"]): requirement for requirement in USCIS_REQUIREMENTS}
 I485_QUESTION_BY_ID = {question["id"]: question for question in all_i485_questions()}
-I130_QUESTION_BY_ID = {question["id"]: question for question in all_i130_questions()}
-I130A_QUESTION_BY_ID = {question["id"]: question for question in all_i130a_questions()}
-
-def valid_positive_integer(value: Any) -> bool:
-    """Returns whether a value is a whole number above zero."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value > 0
-    if isinstance(value, str):
-        return value.strip().isdigit() and int(value.strip()) > 0
-    return False
-
+I130_QUESTION_BY_ID = {question["id"]: question for question in all_supplemental_form_questions("i130")}
+I130A_QUESTION_BY_ID = {question["id"]: question for question in all_supplemental_form_questions("i130a")}
 
 def parse_iso_date(value: Any) -> date | None:
     """Returns a YYYY-MM-DD value as a date, or None if it cannot be parsed."""
-    if value in (None, ""):
-        return None
     try:
         return date.fromisoformat(str(value))
     except ValueError:
@@ -101,10 +86,6 @@ def normalize_scalar(value: Any) -> str | None:
     """Returns a value as comparable text, or None if it is blank."""
     if not value_is_answered(value):
         return None
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
     return " ".join(str(value).strip().lower().split()) or None
 
 
@@ -151,29 +132,13 @@ def as_float(value: Any) -> float | None:
 
 def looks_like_email(value: Any) -> bool:
     """Returns whether a value has the basic shape of an email address."""
-    if not value_is_answered(value):
-        return False
     raw = str(value).strip()
     return "@" in raw and "." in raw.rsplit("@", 1)[-1]
 
 
 def phone_digits(value: Any) -> str:
     """Returns only the digits of a phone number."""
-    if not value_is_answered(value):
-        return ""
     return "".join(char for char in str(value) if char.isdigit())
-
-
-def confirmed_uploads(session: Session, case_id: UUID) -> list[UploadedDocument]:
-    """Returns a case's confirmed uploads."""
-    return list(
-        session.exec(
-            select(UploadedDocument).where(
-                UploadedDocument.case_id == case_id,
-                UploadedDocument.upload_status == "confirmed",
-            )
-        )
-    )
 
 
 def default_template_path(form_code: str) -> Path | None:
@@ -231,11 +196,9 @@ def inspect_template_fields(template_path: Path) -> tuple[set[str], str | None]:
 
 
 def template_metadata(template_path: Path) -> dict[str, Any]:
-    """Returns a blank PDF's path and identifying details for a report."""
+    """Returns a blank PDF's identifying details for a report."""
     if not template_path.exists():
         return {
-            "path": template_path.as_posix(),
-            "exists": False,
             "page_count": 0,
             "field_count": 0,
             "sha256": None,
@@ -247,16 +210,12 @@ def template_metadata(template_path: Path) -> dict[str, Any]:
         fields = reader.get_fields() or {}
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return {
-            "path": template_path.as_posix(),
-            "exists": True,
             "page_count": 0,
             "field_count": 0,
             "sha256": None,
             "error": f"Template PDF could not be read: {exc}",
         }
     return {
-        "path": template_path.as_posix(),
-        "exists": True,
         "page_count": len(reader.pages),
         "field_count": len(fields),
         "sha256": hashlib.sha256(content).hexdigest(),
@@ -324,7 +283,6 @@ def append_cross_form_mismatch_issues(
     *,
     issues: list[dict[str, Any]],
     form_code: str,
-    other_form_label: str,
     current_values: dict[str, Any],
     other_values: dict[str, Any],
     field_labels: dict[str, str],
@@ -342,10 +300,10 @@ def append_cross_form_mismatch_issues(
                 form_code=form_code,
                 severity="important",
                 code=f"{form_code}_{field_key}_cross_form_mismatch",
-                title=f"{form_label(form_code)} fact differs from {other_form_label}",
+                title=f"{form_label(form_code)} fact differs from Form I-485",
                 description=(
                     f"{label} is saved differently for {form_label(form_code)} review than in "
-                    f"{other_form_label}. Confirm which value is correct before treating the packet as ready."
+                    "Form I-485. Confirm which value is correct before treating the packet as ready."
                 ),
                 source="record_consistency",
                 field_key=field_key,
@@ -437,8 +395,6 @@ def append_uploaded_document_mismatch_issues(
     }
     for upload in newest.values():
         extracted_fields = upload.extracted_fields if isinstance(upload.extracted_fields, dict) else {}
-        if not extracted_fields:
-            continue
         for field_key, label in field_labels.items():
             current_value = current_values.get(field_key)
             extracted_value = extracted_fields.get(field_key)
@@ -504,22 +460,6 @@ def source_payload(form_code: str) -> dict[str, Any]:
             "questionnaire_version": I485_QUESTIONNAIRE_VERSION,
             "sources": I485_SOURCES,
         }
-    if form_code == "form_i864":
-        return {
-            "verified_on": requirement.get("verified_on", VERIFIED_ON),
-            "official_url": requirement.get("official_url"),
-            "official_pdf_url": None,
-            "questionnaire_version": None,
-            "sources": [
-                {
-                    "label": requirement.get("label", form_code),
-                    "url": requirement.get("official_url", ""),
-                    "verified_on": requirement.get("verified_on", VERIFIED_ON),
-                    "notes": requirement.get("summary", ""),
-                },
-                *I864P_SOURCES,
-            ],
-        }
     if form_code == "form_i130":
         return {
             "verified_on": FAMILY_FORMS_VERIFIED_ON,
@@ -556,7 +496,8 @@ def source_payload(form_code: str) -> dict[str, Any]:
                 "url": requirement.get("official_url", ""),
                 "verified_on": requirement.get("verified_on", VERIFIED_ON),
                 "notes": requirement.get("summary", ""),
-            }
+            },
+            *(I864P_SOURCES if form_code == "form_i864" else []),
         ],
     }
 
@@ -588,11 +529,7 @@ def form_result(
     metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Returns a validator's report for one form."""
-    issue_counts = {
-        "blocking": sum(1 for issue in issues if issue["severity"] == "blocking"),
-        "important": sum(1 for issue in issues if issue["severity"] == "important"),
-        "recommended": sum(1 for issue in issues if issue["severity"] == "recommended"),
-    }
+    issue_counts = {severity: sum(1 for issue in issues if issue["severity"] == severity) for severity in SEVERITIES}
     return {
         "form_code": form_code,
         "label": form_label(form_code),

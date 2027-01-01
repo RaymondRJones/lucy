@@ -38,9 +38,9 @@ inside route or service functions.
 - `apps/api/app/services/rules/questionnaire.py` evaluates source-dated form questionnaires, including
   required-answer counts, mapped source-of-truth fields, risk flags, page summaries, and readiness labels for
   I-485 and supplemental form ingestion.
-- `apps/api/app/services/rules/filing_validation.py` provides the form-validator registry/dispatch engine used
-  by the filing-validation API, replacing long form-code conditionals with ordered validation rules. The actual
-  form-specific validators live in `apps/api/app/services/filing_validators/`, one module per form or form family.
+- `apps/api/app/services/filing_validation.py` holds the form-validator registry used by the filing-validation
+  API. The form-specific validators live in `apps/api/app/services/filing_validators/`, one module per form or
+  form family.
 
 The route/service modules still coordinate persistence, transactions, and API response shape. Workflow truth
 should continue moving into rule classes or source-dated content rather than being duplicated in JSX or route
@@ -377,9 +377,9 @@ prescreen completion, and each form's `missing_required_count` from its fill pre
 ## Production follow-ups
 
 - move rules into YAML or DB-managed content
-- add fee and form-edition references sourced from official USCIS data
 - plug OCR extraction into `uploaded_documents.extracted_fields`
 - add admin editing, versioning, and audit views
 - add a reviewed regeneration workflow for I-485 question maps when USCIS publishes a new form edition
-- expand filing validation with source-dated question/PDF field maps for I-130, I-130A, I-765, I-131, G-1145,
-  and a full I-864 poverty-guideline and supporting-evidence validator
+- support joint sponsors, and flag a missing Form I-864A when a household member's income is used
+- when final review starts, save the validation results with the source versions and blank PDF hashes they used, and keep notes on how issues were resolved
+- when USCIS replaces a blank PDF, record its edition, page count, and hash, and compare its field names with the old template

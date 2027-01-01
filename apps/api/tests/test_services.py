@@ -1,23 +1,17 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from uuid import uuid4
 
-from sqlmodel import Session, SQLModel, create_engine
+from case_helpers import confirmed_upload, create_case, make_session
+from sqlmodel import Session
 from test_packet_assembly import write_one_page_pdf
 
 from app.core.config import settings
-from app.models.entities import CaseRecord, UploadedDocument
+from app.models.entities import CaseRecord
 from app.services.checklist import generate_checklist
 from app.services.i485 import save_i485_page_answers
 from app.services.intake import derive_case_facts, upsert_intake_step
 from app.services.qa import run_qa
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
 
 
 def standard_intake_payload() -> dict[str, object]:
@@ -45,19 +39,16 @@ def standard_intake_payload() -> dict[str, object]:
     }
 
 
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="Standard Marriage Case", workflow_type="marriage_concurrent")
-    session.add(case)
+def start_case(**overrides: object) -> tuple[Session, CaseRecord]:
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(session, case.id, "baseline", {**standard_intake_payload(), **overrides})
     session.commit()
-    session.refresh(case)
-    return case
+    return session, case
 
 
 def test_generate_checklist_marks_core_forms_required():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
 
     items, facts = generate_checklist(session, case.id)
     codes_to_applicability = {item.code: item.applicability for item in items}
@@ -88,15 +79,7 @@ def test_a_started_i131_is_on_the_checklist_unless_declined():
 
 
 def test_generate_checklist_switches_to_receipt_when_i130_already_filed():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {**standard_intake_payload(), "i130_filing_status": "pending"},
-    )
-    session.commit()
+    session, case = start_case(i130_filing_status="pending")
 
     items, facts = generate_checklist(session, case.id)
     codes_to_applicability = {item.code: item.applicability for item in items}
@@ -106,21 +89,7 @@ def test_generate_checklist_switches_to_receipt_when_i130_already_filed():
     assert codes_to_applicability["form_i130a"] == "not_applicable"
     assert codes_to_applicability["i130_receipt_notice"] == "required"
 
-
-def test_generate_checklist_groups_pending_i130_relationship_evidence_with_i485():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {**standard_intake_payload(), "i130_filing_status": "pending"},
-    )
-    session.commit()
-
-    items, _ = generate_checklist(session, case.id)
     by_code = {item.code: item for item in items}
-
     for code in ("marriage_certificate", "photos_together", "joint_bank_statement", "joint_lease"):
         assert by_code[code].applicability != "not_applicable"
         assert by_code[code].item_metadata["form_codes"] == ["form_i485"]
@@ -128,15 +97,7 @@ def test_generate_checklist_groups_pending_i130_relationship_evidence_with_i485(
 
 
 def test_generate_checklist_pauses_i130_drafts_when_petition_history_needs_review():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {**standard_intake_payload(), "i130_filing_status": "denied_revoked_withdrawn"},
-    )
-    session.commit()
+    session, case = start_case(i130_filing_status="denied_revoked_withdrawn")
 
     items, facts = generate_checklist(session, case.id)
     codes_to_applicability = {item.code: item.applicability for item in items}
@@ -147,25 +108,13 @@ def test_generate_checklist_pauses_i130_drafts_when_petition_history_needs_revie
 
 
 def test_generate_checklist_counts_combined_upload_for_i130a():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
     generate_checklist(session, case.id)
 
     session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i130",
-            original_filename="I-130.pdf",
-            stored_filename=f"{uuid4()}-I-130.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i130",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
+        confirmed_upload(
+            case,
+            "form_i130",
             extracted_fields={
                 "satisfies_checklist_codes": ["form_i130", "form_i130a"],
                 "embedded_i130a_detected": True,
@@ -183,10 +132,7 @@ def test_generate_checklist_counts_combined_upload_for_i130a():
 
 
 def test_generate_checklist_preserves_manual_status_after_confirmed_upload():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
 
     items, _ = generate_checklist(session, case.id)
     item = next(entry for entry in items if entry.code == "form_i130")
@@ -194,22 +140,7 @@ def test_generate_checklist_preserves_manual_status_after_confirmed_upload():
     session.add(item)
     session.commit()
 
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i130",
-            original_filename="I-130.pdf",
-            stored_filename=f"{uuid4()}-I-130.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i130",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
-            extracted_fields={"satisfies_checklist_codes": ["form_i130"]},
-        )
-    )
+    session.add(confirmed_upload(case, "form_i130", extracted_fields={"satisfies_checklist_codes": ["form_i130"]}))
     session.commit()
 
     items, _ = generate_checklist(session, case.id)
@@ -221,10 +152,7 @@ def test_generate_checklist_preserves_manual_status_after_confirmed_upload():
 def test_run_qa_uses_confirmed_uploads_without_overwriting_workflow_status(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
     write_one_page_pdf(tmp_path / "I-130.pdf")
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
 
     items, _ = generate_checklist(session, case.id)
     item = next(entry for entry in items if entry.code == "form_i130")
@@ -233,18 +161,10 @@ def test_run_qa_uses_confirmed_uploads_without_overwriting_workflow_status(tmp_p
     session.commit()
 
     session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i130",
-            original_filename="I-130.pdf",
+        confirmed_upload(
+            case,
+            "form_i130",
             stored_filename="I-130.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i130",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
             extracted_fields={"satisfies_checklist_codes": ["form_i130"]},
         )
     )
@@ -261,25 +181,16 @@ def test_run_qa_uses_confirmed_uploads_without_overwriting_workflow_status(tmp_p
 
 
 def test_run_qa_flags_translation_and_financial_gaps():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
     generate_checklist(session, case.id)
 
     session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="beneficiary_birth_certificate",
-            original_filename="birth-cert.pdf",
-            stored_filename=f"{uuid4()}-birth-cert.pdf",
-            mime_type="application/pdf",
-            file_size=12345,
-            upload_status="confirmed",
+        confirmed_upload(
+            case,
+            "beneficiary_birth_certificate",
             document_type="civil_birth_record",
             document_language="spanish",
             requires_translation=True,
-            has_translation=False,
             extracted_fields={"beneficiary_name": "Avery Garcia"},
         )
     )
@@ -294,52 +205,16 @@ def test_run_qa_flags_translation_and_financial_gaps():
 
 
 def test_run_qa_flags_source_backed_form_mismatches():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
     generate_checklist(session, case.id)
 
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i130",
-            original_filename="I-130.pdf",
-            stored_filename=f"{uuid4()}-I-130.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i130",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
-            extracted_fields={
-                "petitioner_name": "Jordan Petitioner",
-                "beneficiary_name": "Avery Garcia",
-                "marriage_date": "2025-07-20",
-            },
-        )
-    )
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i485",
-            original_filename="I-485.pdf",
-            stored_filename=f"{uuid4()}-I-485.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i485",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
-            extracted_fields={
-                "petitioner_name": "Jordan Petitioner",
-                "beneficiary_name": "Avery Garcia",
-                "marriage_date": "2025-07-21",
-            },
-        )
-    )
+    names = {"petitioner_name": "Jordan Petitioner", "beneficiary_name": "Avery Garcia"}
+    for code, filename, marriage_date in (
+        ("form_i130", "I-130.pdf", "2025-07-20"),
+        ("form_i485", "I-485.pdf", "2025-07-21"),
+    ):
+        fields = {**names, "marriage_date": marriage_date}
+        session.add(confirmed_upload(case, code, original_filename=filename, extracted_fields=fields))
     session.commit()
 
     issues, _ = run_qa(session, case.id)
@@ -354,25 +229,13 @@ def test_run_qa_flags_source_backed_form_mismatches():
 
 
 def test_run_qa_flags_recent_address_without_prior_history():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
     generate_checklist(session, case.id)
 
     session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i485",
-            original_filename="I-485.pdf",
-            stored_filename=f"{uuid4()}-I-485.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i485",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
+        confirmed_upload(
+            case,
+            "form_i485",
             extracted_fields={
                 "beneficiary_name": "Avery Garcia",
                 "beneficiary_current_address": "123 Sample Street, Unit 4B, Example City, CA, 94612, United States",
@@ -388,13 +251,10 @@ def test_run_qa_flags_recent_address_without_prior_history():
 
 
 def test_run_qa_flags_recent_intake_address_without_prior_history():
-    session = make_session()
-    case = create_case(session)
-    payload = standard_intake_payload()
-    payload["beneficiary_current_address"] = "123 Sample Street, Example City, CA 90000"
-    payload["beneficiary_current_address_since"] = (date.today() - timedelta(days=30)).isoformat()
-    upsert_intake_step(session, case.id, "baseline", payload)
-    session.commit()
+    session, case = start_case(
+        beneficiary_current_address="123 Sample Street, Example City, CA 90000",
+        beneficiary_current_address_since=(date.today() - timedelta(days=30)).isoformat(),
+    )
     generate_checklist(session, case.id)
 
     issues, _ = run_qa(session, case.id)
@@ -403,27 +263,13 @@ def test_run_qa_flags_recent_intake_address_without_prior_history():
 
 
 def test_run_qa_flags_intake_to_document_mismatch():
-    session = make_session()
-    case = create_case(session)
-    payload = standard_intake_payload()
-    payload["beneficiary_i94_number"] = "ABC123"
-    upsert_intake_step(session, case.id, "baseline", payload)
-    session.commit()
+    session, case = start_case(beneficiary_i94_number="ABC123")
     generate_checklist(session, case.id)
 
     session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i485",
-            original_filename="I-485.pdf",
-            stored_filename=f"{uuid4()}-I-485.pdf",
-            mime_type="application/pdf",
-            file_size=45678,
-            upload_status="confirmed",
-            document_type="form_i485",
-            document_language="english",
-            requires_translation=False,
-            has_translation=False,
+        confirmed_upload(
+            case,
+            "form_i485",
             extracted_fields={
                 "beneficiary_name": "Avery Garcia",
                 "beneficiary_i94_number": "XYZ789",
@@ -451,9 +297,7 @@ def test_derive_case_facts_marks_complex_case_when_history_reported():
 
 
 def test_run_qa_surfaces_i485_ingestion_risk_flags():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
+    session, case = start_case()
     save_i485_page_answers(
         session,
         case.id,
@@ -472,9 +316,7 @@ def test_run_qa_surfaces_i485_ingestion_risk_flags():
 
 
 def test_run_qa_surfaces_i485_outside_niche_flags_as_important():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
+    session, case = start_case()
     save_i485_page_answers(
         session,
         case.id,
@@ -496,10 +338,7 @@ def test_run_qa_surfaces_i485_outside_niche_flags_as_important():
 
 
 def test_run_qa_blocks_readiness_while_i485_answers_are_missing():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(session, case.id, "baseline", standard_intake_payload())
-    session.commit()
+    session, case = start_case()
     generate_checklist(session, case.id)
     save_i485_page_answers(session, case.id, "page_01_identity", {"beneficiary_last_name": "Garcia"})
     session.commit()

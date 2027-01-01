@@ -21,7 +21,8 @@ from app.models.entities import (
     utcnow,
 )
 from app.services.case_facts import value_is_answered
-from app.services.checklist import refresh_checklist_if_present
+from app.services.checklist import checklist_items, refresh_checklist_if_present
+from app.services.filing_validators.shared import SEVERITIES, parse_iso_date, subtract_years
 from app.services.form_ingestion import get_form_state
 from app.services.form_readiness import (
     FORM_KEY_BY_CHECKLIST_CODE,
@@ -29,34 +30,34 @@ from app.services.form_readiness import (
     choose_form_sources,
     form_is_started,
 )
-from app.services.i485 import QUESTION_BY_ID, build_i485_form_fill_preview, evaluate_i485_answers, get_i485_state
+from app.services.i485 import QUESTION_BY_ID, build_i485_form_fill_preview, get_i485_state
 from app.services.intake import derive_case_facts, get_merged_case_intake, normalize_country
 from app.services.prescreen import get_prescreen_state
 from app.services.rules.qa import QARuleContext, QARuleDependencies, QARuleEngine
 from app.services.upload_links import satisfied_checklist_codes_for_upload
+from app.services.uploads import confirmed_uploads
 
 VERIFICATION_FIELD_RULES = (
     {
         "field": "petitioner_name",
         "label": "petitioner name",
         "title": "Petitioner name does not match across uploaded forms",
-        "severity": "important",
         "source_priority": ("form_i130", "form_i485"),
+        "intake_extra_sources": ("form_i864",),
         "compare_codes": {"form_i130", "form_i485", "form_i864"},
     },
     {
         "field": "beneficiary_name",
         "label": "beneficiary name",
         "title": "Beneficiary name does not match across uploaded documents",
-        "severity": "important",
         "source_priority": ("beneficiary_birth_certificate", "form_i485", "form_i130"),
+        "intake_extra_sources": ("form_i130a",),
         "compare_codes": {"beneficiary_birth_certificate", "form_i130", "form_i485", "form_i130a"},
     },
     {
         "field": "marriage_date",
         "label": "marriage date",
         "title": "Marriage date does not match across uploaded forms",
-        "severity": "important",
         "source_priority": ("form_i130", "form_i485"),
         "compare_codes": {"form_i130", "form_i485"},
     },
@@ -64,7 +65,6 @@ VERIFICATION_FIELD_RULES = (
         "field": "beneficiary_date_of_birth",
         "label": "beneficiary date of birth",
         "title": "Beneficiary birth date does not match across uploaded documents",
-        "severity": "important",
         "source_priority": ("beneficiary_birth_certificate", "form_i485"),
         "compare_codes": {"beneficiary_birth_certificate", "form_i485"},
     },
@@ -72,7 +72,6 @@ VERIFICATION_FIELD_RULES = (
         "field": "beneficiary_country_of_birth",
         "label": "beneficiary country of birth",
         "title": "Beneficiary country of birth does not match across uploaded documents",
-        "severity": "important",
         "source_priority": ("beneficiary_birth_certificate", "form_i130", "form_i485"),
         "compare_codes": {"beneficiary_birth_certificate", "form_i130", "form_i485"},
     },
@@ -80,7 +79,6 @@ VERIFICATION_FIELD_RULES = (
         "field": "beneficiary_current_immigration_status",
         "label": "beneficiary immigration status",
         "title": "Current immigration status does not match across uploaded forms",
-        "severity": "important",
         "source_priority": ("form_i485", "form_i130"),
         "compare_codes": {"form_i130", "form_i485"},
     },
@@ -88,7 +86,6 @@ VERIFICATION_FIELD_RULES = (
         "field": "beneficiary_i94_number",
         "label": "beneficiary I-94 number",
         "title": "I-94 number does not match across uploaded forms",
-        "severity": "important",
         "source_priority": ("form_i485", "form_i130"),
         "compare_codes": {"form_i130", "form_i485"},
     },
@@ -96,7 +93,6 @@ VERIFICATION_FIELD_RULES = (
         "field": "beneficiary_current_address",
         "label": "beneficiary current address",
         "title": "Current address does not match across uploaded forms",
-        "severity": "important",
         "source_priority": ("form_i485", "form_i130"),
         "compare_codes": {"form_i130", "form_i485"},
     },
@@ -104,67 +100,18 @@ VERIFICATION_FIELD_RULES = (
 VISA_WAIVER_STATUSES = {"esta vwp", "esta", "vwp", "visa waiver program", "wt", "wb"}
 ADDRESS_TOKEN_ALIASES = {
     "apartment": "apt",
-    "apt": "apt",
     "avenue": "ave",
-    "ave": "ave",
     "boulevard": "blvd",
-    "blvd": "blvd",
     "circle": "cir",
-    "cir": "cir",
     "court": "ct",
-    "ct": "ct",
     "drive": "dr",
-    "dr": "dr",
     "floor": "fl",
-    "fl": "fl",
     "lane": "ln",
-    "ln": "ln",
     "place": "pl",
-    "pl": "pl",
     "road": "rd",
-    "rd": "rd",
     "street": "st",
-    "st": "st",
     "suite": "ste",
-    "ste": "ste",
 }
-INTAKE_VERIFICATION_RULES = (
-    {
-        "field": "petitioner_name",
-        "label": "petitioner name",
-        "source_priority": ("form_i130", "form_i485", "form_i864"),
-    },
-    {
-        "field": "beneficiary_name",
-        "label": "beneficiary name",
-        "source_priority": ("beneficiary_birth_certificate", "form_i485", "form_i130", "form_i130a"),
-    },
-    {
-        "field": "beneficiary_date_of_birth",
-        "label": "beneficiary date of birth",
-        "source_priority": ("beneficiary_birth_certificate", "form_i485"),
-    },
-    {
-        "field": "beneficiary_country_of_birth",
-        "label": "beneficiary country of birth",
-        "source_priority": ("beneficiary_birth_certificate", "form_i130", "form_i485"),
-    },
-    {
-        "field": "beneficiary_current_immigration_status",
-        "label": "beneficiary immigration status",
-        "source_priority": ("form_i485", "form_i130"),
-    },
-    {
-        "field": "beneficiary_i94_number",
-        "label": "beneficiary I-94 number",
-        "source_priority": ("form_i485", "form_i130"),
-    },
-    {
-        "field": "beneficiary_current_address",
-        "label": "beneficiary current address",
-        "source_priority": ("form_i485", "form_i130"),
-    },
-)
 
 
 def _build_issue(
@@ -249,8 +196,6 @@ def _normalize_status(value: Any) -> str | None:
 
 
 def _normalize_verification_value(field: str, value: Any) -> str | None:
-    if field in {"petitioner_name", "beneficiary_name"}:
-        return _normalize_text(value)
     if field == "beneficiary_current_immigration_status":
         return _normalize_status(value)
     if field in {"beneficiary_i94_number"}:
@@ -297,8 +242,6 @@ def _source_backed_consistency_issues(
             continue
         source_value = _field_value(source_upload, field)
         source_normalized = _normalize_verification_value(field, source_value)
-        if not source_normalized:
-            continue
         compare_codes = rule["compare_codes"]
         for upload in uploads:
             if upload.id == source_upload.id:
@@ -312,7 +255,7 @@ def _source_backed_consistency_issues(
             issues.append(
                 _build_issue(
                     case_id,
-                    rule["severity"],
+                    "important",
                     f"document_mismatch_{field}_{source_upload.id}_{upload.id}",
                     rule["title"],
                     (
@@ -324,22 +267,6 @@ def _source_backed_consistency_issues(
                 )
             )
     return issues
-
-
-def _parse_iso_date(value: Any) -> date | None:
-    if value in (None, ""):
-        return None
-    try:
-        return date.fromisoformat(str(value))
-    except ValueError:
-        return None
-
-
-def _subtract_years(anchor: date, years: int) -> date:
-    try:
-        return anchor.replace(year=anchor.year - years)
-    except ValueError:
-        return anchor.replace(year=anchor.year - years, day=28)
 
 
 def _address_history_entries(upload: UploadedDocument, key: str) -> list[dict[str, Any]]:
@@ -354,7 +281,7 @@ def _address_history_issues(
     uploads: list[UploadedDocument],
 ) -> list[QAIssue]:
     issues: list[QAIssue] = []
-    cutoff = _subtract_years(date.today(), 5)
+    cutoff = subtract_years(date.today(), 5)
     supporting_history_upload = next(
         (
             upload
@@ -366,7 +293,7 @@ def _address_history_issues(
     )
     for upload in uploads:
         fields = upload.extracted_fields or {}
-        current_since = _parse_iso_date(fields.get("beneficiary_address_since"))
+        current_since = parse_iso_date(fields.get("beneficiary_address_since"))
         if current_since is None or current_since <= cutoff:
             continue
         prior_history = _address_history_entries(upload, "beneficiary_prior_address_history")
@@ -424,18 +351,21 @@ def _intake_to_document_issues(
     uploads: list[UploadedDocument],
 ) -> list[QAIssue]:
     issues: list[QAIssue] = []
-    for rule in INTAKE_VERIFICATION_RULES:
+    for rule in VERIFICATION_FIELD_RULES:
         field = rule["field"]
+        if field == "marriage_date":
+            continue  # The filing review rules report this one.
         intake_value = _intake_value_for_field(merged, field)
         intake_normalized = _normalize_verification_value(field, intake_value)
         if not intake_normalized:
             continue
-        source_upload = _select_source_upload(uploads, field, rule["source_priority"])
+        source_priority = rule["source_priority"] + rule.get("intake_extra_sources", ())
+        source_upload = _select_source_upload(uploads, field, source_priority)
         if source_upload is None:
             continue
         source_value = _field_value(source_upload, field)
         source_normalized = _normalize_verification_value(field, source_value)
-        if not source_normalized or source_normalized == intake_normalized:
+        if source_normalized == intake_normalized:
             continue
         # Names read from a document leave out the middle name.
         if field in {"petitioner_name", "beneficiary_name"}:
@@ -478,10 +408,10 @@ def _intake_address_history_issues(
     merged: dict[str, Any],
     uploads: list[UploadedDocument],
 ) -> list[QAIssue]:
-    current_since = _parse_iso_date(merged.get("beneficiary_current_address_since"))
+    current_since = parse_iso_date(merged.get("beneficiary_current_address_since"))
     if current_since is None:
         return []
-    cutoff = _subtract_years(date.today(), 5)
+    cutoff = subtract_years(date.today(), 5)
     if current_since <= cutoff:
         return []
     if _has_prior_address_in_intake(merged) or _upload_has_prior_address_history(uploads):
@@ -529,11 +459,7 @@ def _readiness_summary(
 
     completed_required, total_required = _completion_counts(items, upload_map, facts)
     required_pct = int(round((completed_required / total_required) * 100)) if total_required else 100
-    issue_counts = {
-        "blocking": sum(1 for issue in issues if issue.severity == "blocking"),
-        "important": sum(1 for issue in issues if issue.severity == "important"),
-        "recommended": sum(1 for issue in issues if issue.severity == "recommended"),
-    }
+    issue_counts = {severity: sum(1 for issue in issues if issue.severity == severity) for severity in SEVERITIES}
 
     score = max(
         0,
@@ -569,19 +495,15 @@ def _i485_ingestion_issues(session: Session, case_id: UUID) -> list[QAIssue]:
     if not state["answers"]:
         return []
 
-    evaluation = evaluate_i485_answers(state["answers"])
     issues: list[QAIssue] = []
-    for flag in evaluation["flags"]:
-        severity = "blocking" if flag["severity"] == "blocking" else "important"
+    for flag in state["evaluation"]["flags"]:
         code = f"i485_{flag['code']}_{flag['question_id']}"
-        # Name the question so several flags on one form are told apart.
-        question_label = QUESTION_BY_ID.get(flag["question_id"], {}).get("label")
         if flag["category"] == "outside_niche":
             title = "I-485 answer is outside the standard marriage case profile"
         else:
             title = "I-485 answer may need professional legal review"
-        if question_label:
-            title = f"{title}: {question_label}"
+        # Name the question so several flags on one form are told apart.
+        title = f"{title}: {QUESTION_BY_ID[flag['question_id']]['label']}"
         description = (
             f"{flag['description']} Source: {flag['pdf_ref']}. "
             "Check this answer on the I-485 form page before relying on this case as packet-ready."
@@ -589,7 +511,7 @@ def _i485_ingestion_issues(session: Session, case_id: UUID) -> list[QAIssue]:
         issues.append(
             _build_issue(
                 case_id,
-                severity,
+                flag["severity"],
                 code,
                 title,
                 description,
@@ -701,21 +623,8 @@ def run_qa(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict[str, An
     if not case:
         raise ValueError("Case not found")
 
-    items = list(
-        session.exec(
-            select(CaseChecklistItem)
-            .where(CaseChecklistItem.case_id == case_id)
-            .order_by(CaseChecklistItem.sort_order.asc())
-        )
-    )
-    uploads = list(
-        session.exec(
-            select(UploadedDocument).where(
-                UploadedDocument.case_id == case_id,
-                UploadedDocument.upload_status == "confirmed",
-            )
-        )
-    )
+    items = checklist_items(session, case_id)
+    uploads = confirmed_uploads(session, case_id)
     upload_map = _build_upload_map(uploads)
     representative_uploads = _latest_representative_uploads(uploads)
 
@@ -772,17 +681,8 @@ def get_qa_results(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict
     issues = list(
         session.exec(select(QAIssue).where(QAIssue.case_id == case_id).order_by(QAIssue.created_at.asc()))
     )
-    items = list(
-        session.exec(select(CaseChecklistItem).where(CaseChecklistItem.case_id == case_id))
-    )
-    uploads = list(
-        session.exec(
-            select(UploadedDocument).where(
-                UploadedDocument.case_id == case_id,
-                UploadedDocument.upload_status == "confirmed",
-            )
-        )
-    )
+    items = checklist_items(session, case_id)
+    uploads = confirmed_uploads(session, case_id)
     upload_map = _build_upload_map(uploads)
     facts = _review_facts(session, case_id, get_merged_case_intake(session, case_id), uploads)
     return issues, _readiness_summary(items, issues, upload_map, facts)

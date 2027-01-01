@@ -6,15 +6,15 @@ from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 
+from case_helpers import make_session
 from fastapi.testclient import TestClient
+from pdf_form_assertions import pdf_field_values
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.cli.seed_happy_path import (
-    UPLOADS,
     _create_case,
     _seed_base_intake,
     _seed_uploads,
@@ -31,6 +31,7 @@ from app.services import form_readiness, packet_assembly
 from app.services import uploads as uploads_service
 from app.services.case_removal import CASE_TABLES
 from app.services.checklist import generate_checklist
+from app.services.evidence_images import image_to_letter_pdf, pdf_is_readable
 from app.services.filing_validation import validate_case_filings
 from app.services.form_ingestion import get_form_state, save_form_page_answers
 from app.services.g1450 import validate_g1450_payload
@@ -68,20 +69,15 @@ CARD = {
 
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
     (tmp_path / "uploads").mkdir()
     monkeypatch.setattr(settings, "upload_dir", tmp_path / "uploads")
-    with Session(engine) as database_session:
+    with make_session() as database_session:
         yield database_session
 
 
 @pytest.fixture
 def client(session: Session):
-    def override_get_session():
-        yield session
-
-    app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_session] = lambda: session
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -94,9 +90,9 @@ def _pdf_bytes() -> bytes:
     return output.getvalue()
 
 
-def _image_bytes(image_format: str, size: tuple[int, int] = (400, 200)) -> bytes:
+def _image_bytes(image_format: str) -> bytes:
     output = BytesIO()
-    Image.new("RGB", size, "red").save(output, image_format)
+    Image.new("RGB", (400, 200), "red").save(output, image_format)
     return output.getvalue()
 
 
@@ -113,11 +109,7 @@ def _send(client: TestClient, case_id: str, code: str, content: bytes, name: str
         f"{API}/cases/{case_id}/uploads/request",
         json={"checklist_item_code": code, "original_filename": name, "mime_type": mime},
     ).json()
-    return request["upload_id"], client.post(request_url(request), files={"file": (name, content, mime)})
-
-
-def request_url(request: dict) -> str:
-    return request["upload_url"]
+    return request["upload_id"], client.post(request["upload_url"], files={"file": (name, content, mime)})
 
 
 def _upload(client: TestClient, case_id: str, code: str, content: bytes, name: str, **confirm) -> str:
@@ -139,7 +131,7 @@ def _issue_codes(client: TestClient, case_id: str) -> set[str]:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("image_format", ["JPEG", "PNG"])
-def test_image_evidence_prints_as_a_letter_page(client, session, tmp_path, image_format):
+def test_image_evidence_prints_as_a_letter_page(client, session, image_format):
     case_id = _case(client)
     _upload(client, case_id, "marriage_certificate", _image_bytes(image_format), f"certificate.{image_format.lower()}")
 
@@ -157,8 +149,6 @@ def test_image_evidence_prints_as_a_letter_page(client, session, tmp_path, image
 
 
 def test_image_orientation_and_transparency_survive_printing(tmp_path):
-    from app.services.evidence_images import image_to_letter_pdf
-
     path = tmp_path / "photo.jpg"
     exif = Image.Exif()
     exif[0x0112] = 6
@@ -240,17 +230,12 @@ def _seed_complete_case(session: Session) -> CaseRecord:
 
 
 def test_case_is_ready_without_uploading_forms_lucy_generates(session):
-    case = _seed_complete_case(session)
-    for upload in session.exec(select(UploadedDocument)).all():
-        if (upload.checklist_item_code or "").startswith("form_"):
-            session.delete(upload)
-    session.commit()
+    case = _case_without_form_uploads(session)
 
     issues, summary = run_qa(session, case.id)
 
     assert [issue.code for issue in issues] == []
     assert summary["label"] == "Ready to print and assemble"
-    assert any(code.startswith("form_") for code, *_ in UPLOADS)
 
 
 def test_started_supplemental_form_reports_missing_and_risky_answers(client, session):
@@ -354,7 +339,7 @@ def test_payment_files_are_found_after_an_interrupted_or_blocked_packet(client, 
     single = settings.generated_dir / f"{case_id}-g-1450.pdf"
     single.write_bytes(_pdf_bytes())
 
-    def stopped(**_kwargs):
+    def stopped(*_args, **_kwargs):
         raise PermissionError(13, "Permission denied", str(packet))
 
     monkeypatch.setattr(packet_assembly, "_write_manifest", stopped)
@@ -367,7 +352,7 @@ def test_payment_files_are_found_after_an_interrupted_or_blocked_packet(client, 
     assert not single.exists()
 
 
-def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session, tmp_path):
+def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session):
     case_id = _case(client)
     _upload(client, case_id, "form_i485", _pdf_bytes(), "signed-i485.pdf")
 
@@ -449,15 +434,6 @@ def test_a_stored_fraction_does_not_break_the_case_list(client, session):
     assert response.json()[0]["marriage"]["household_size"] is None
 
 
-def _field(path: Path, name: str) -> str | None:
-    for page in PdfReader(path).pages:
-        for annotation in page.get("/Annots") or []:
-            widget = annotation.get_object()
-            if widget.get("/T") == name:
-                return widget.get("/V")
-    raise AssertionError(name)
-
-
 def test_payment_form_keeps_two_word_family_names(client, session):
     case_id = _case(client)
 
@@ -465,12 +441,12 @@ def test_payment_form_keeps_two_word_family_names(client, session):
         f"{API}/cases/{case_id}/g1450/generate", json={**CARD, "selected_checklist_codes": ["form_i485"]}
     )
 
-    path = Path(response.json()["generated"][0]["generated_pdf"])
-    assert _field(path, "FamilyName[0]") == "Garcia Lopez"
-    assert _field(path, "GivenName[0]") == "Maria"
-    assert _field(path, "CCHolderFamilyName[0]") == "Ruiz Mora"
-    assert _field(path, "CCHolderGivenName[0]") == "Ana"
-    assert not _field(path, "MiddleName[0]")
+    values = pdf_field_values(Path(response.json()["generated"][0]["generated_pdf"]))
+    assert values["FamilyName[0]"] == {"Garcia Lopez"}
+    assert values["GivenName[0]"] == {"Maria"}
+    assert values["CCHolderFamilyName[0]"] == {"Ruiz Mora"}
+    assert values["CCHolderGivenName[0]"] == {"Ana"}
+    assert values["MiddleName[0]"] == {""}
 
 
 @pytest.mark.parametrize(
@@ -508,7 +484,7 @@ def test_packet_rejects_a_bad_card_instead_of_leaving_out_payment(client, sessio
 
 
 @pytest.mark.slow
-def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, tmp_path):
+def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session):
     case_id = _case(client)
     packet = client.post(
         f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX", "g1450_payment": CARD}
@@ -529,7 +505,7 @@ def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, 
 
 
 @pytest.mark.slow
-def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, tmp_path):
+def test_deleting_payment_files_keeps_a_packet_without_payment(client, session):
     case_id = _case(client)
     client.post(f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX"})
 
@@ -646,8 +622,6 @@ def test_packet_prints_only_the_newest_copy_of_a_form(session, tmp_path):
 
 
 def test_sixteen_bit_scans_keep_their_shading(tmp_path):
-    from app.services.evidence_images import image_to_letter_pdf
-
     path = tmp_path / "scan.png"
     Image.new("I;16", (200, 200), 32768).save(path)
     page = PdfReader(image_to_letter_pdf(path)).pages[0].images[0].image.convert("L")
@@ -726,8 +700,6 @@ def test_a_photo_cut_short_is_rejected(client, session):
 
 
 def test_a_pdf_with_a_page_that_cannot_be_copied_is_not_readable():
-    from app.services.evidence_images import pdf_is_readable
-
     content = _pdf_bytes()
     assert pdf_is_readable(BytesIO(content))
     assert not pdf_is_readable(BytesIO(content.replace(b"/Type /Page\n", b"/Type /Pagx\n", 1).replace(b"/Kids", b"/Kidz", 1)))

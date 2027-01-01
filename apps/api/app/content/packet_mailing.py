@@ -108,7 +108,6 @@ LOCATION_ALIASES.update(
         "commonwealth of northern mariana islands": "MP",
         "cnmi": "MP",
         "us virgin islands": "VI",
-        "u.s. virgin islands": "VI",
         "virgin islands": "VI",
         "washington dc": "DC",
         "washington, dc": "DC",
@@ -237,8 +236,6 @@ def normalize_mailing_location(value: str | None) -> str | None:
     if value is None:
         return None
     raw = value.strip()
-    if not raw:
-        return None
     upper = raw.upper()
     if upper in LOCATION_LABELS:
         return upper

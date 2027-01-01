@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.entities import ChecklistProgressStatus
 from app.services.case_facts import decimal_number, whole_number
@@ -365,32 +365,24 @@ class G1450PaymentOptionsRead(BaseModel):
     options: list[G1450PaymentOptionRead]
 
 
-class G1450GenerateRequest(G1450CardDetailsWrite):
-    selected_checklist_codes: list[str] | None = None
+def _clean_checklist_codes(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return value
+    cleaned = [item.strip() for item in value if item.strip()]
+    if not cleaned:
+        raise ValueError("Select at least one payment form to generate.")
+    return cleaned
 
-    @field_validator("selected_checklist_codes")
-    @classmethod
-    def validate_selected_checklist_codes(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return value
-        cleaned = [item.strip() for item in value if item.strip()]
-        if not cleaned:
-            raise ValueError("Select at least one payment form to generate.")
-        return cleaned
+
+SelectedChecklistCodes = Annotated[list[str] | None, AfterValidator(_clean_checklist_codes)]
+
+
+class G1450GenerateRequest(G1450CardDetailsWrite):
+    selected_checklist_codes: SelectedChecklistCodes = None
 
 
 class G1650GenerateRequest(G1650BankDetailsWrite):
-    selected_checklist_codes: list[str] | None = None
-
-    @field_validator("selected_checklist_codes")
-    @classmethod
-    def validate_selected_checklist_codes(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return value
-        cleaned = [item.strip() for item in value if item.strip()]
-        if not cleaned:
-            raise ValueError("Select at least one payment form to generate.")
-        return cleaned
+    selected_checklist_codes: SelectedChecklistCodes = None
 
 
 class G1450GeneratedPdfRead(BaseModel):
@@ -576,71 +568,28 @@ class FormPageAnswersWrite(BaseModel):
     manual_flags: dict[str, Any] = Field(default_factory=dict)
 
 
-class FormIngestionStateRead(BaseModel):
-    case_id: UUID
+class FormIngestionStateRead(I485IngestionStateRead):
     form_key: str
-    answers: dict[str, Any]
-    answer_sources: dict[str, Any] = Field(default_factory=dict)
-    manual_flags: dict[str, Any] = Field(default_factory=dict)
-    evaluation: dict[str, Any]
-    saved_pages: list[str]
 
 
 class FormCaseDataImportRequest(BaseModel):
     overwrite: bool = False
 
 
-class FormCaseDataImportResponseRead(BaseModel):
+class FormCaseDataImportResponseRead(I485CaseDataImportResponseRead):
     state: FormIngestionStateRead
-    proposals: list[dict[str, Any]]
-    imported_count: int
-    skipped_count: int
 
 
-class FormFillPreviewRead(BaseModel):
-    case_id: UUID
+class FormFillPreviewRead(I485FormFillPreviewRead):
     form_key: str
-    generation_status: str
-    ready_for_pdf_generation: bool
-    questionnaire_version: str
-    field_count: int
-    missing_required_count: int
-    blocking_flag_count: int
-    outside_niche_flag_count: int
-    low_confidence_count: int
-    fields: list[dict[str, Any]]
-    missing_required: list[dict[str, Any]]
-    blocking_flags: list[dict[str, Any]]
-    outside_niche_flags: list[dict[str, Any]]
-    low_confidence_fields: list[dict[str, Any]]
-    recommendations: list[str]
 
 
 class FormPdfGenerateRequest(BaseModel):
     allow_incomplete: bool = True
 
 
-class FormPdfGenerateResponseRead(BaseModel):
-    case_id: UUID
+class FormPdfGenerateResponseRead(I485PdfGenerateResponseRead):
     form_key: str
-    generated_pdf: str
-    download_url: str
-    template_pdf: str
-    generation_status: str
-    ready_for_pdf_generation: bool
-    field_count: int
-    text_field_count: int
-    checkbox_field_count: int
-    mapped_question_count: int
-    unmapped_answer_count: int
-    missing_required_count: int
-    blocking_flag_count: int
-    outside_niche_flag_count: int
-    low_confidence_count: int
-    warnings: list[str]
-    mapped_questions: list[dict[str, Any]]
-    unmapped_answered_questions: list[dict[str, Any]]
-    missing_template_fields: list[str]
 
 
 class PacketAssemblyGenerateRequest(BaseModel):

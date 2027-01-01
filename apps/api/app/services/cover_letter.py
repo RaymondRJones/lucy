@@ -37,8 +37,7 @@ class GeneratedCoverLetter:
 
 
 def _clean_text(value: Any, fallback: str = "") -> str:
-    text = str(value or "").strip()
-    return text if text else fallback
+    return str(value or "").strip() or fallback
 
 
 def _person_name(values: dict[str, Any], role: str) -> str:
@@ -105,25 +104,12 @@ def _applicant_address_lines(values: dict[str, Any]) -> list[str]:
     return _structured_address_lines(values, "beneficiary", "current") or ["[Your Address]", "[City, State ZIP]"]
 
 
-def _lockbox_address_lines(address_lines: list[str] | None) -> list[str]:
-    if address_lines:
-        return address_lines
-    return ["[Lockbox Address - depends on your filing location]"]
-
-
-def _escape_pdf_text(text: str) -> str:
+def escape_pdf_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
 def _wrapped(lines: list[str], width: int = 92) -> list[str]:
-    output: list[str] = []
-    for line in lines:
-        if not line:
-            output.append("")
-            continue
-        chunks = wrap(line, width=width, subsequent_indent="  ")
-        output.extend(chunks or [""])
-    return output
+    return [chunk for line in lines for chunk in wrap(line, width=width, subsequent_indent="  ") or [""]]
 
 
 def _page_chunks(lines: list[str], lines_per_page: int = 47) -> list[list[str]]:
@@ -179,7 +165,7 @@ def _add_text_page(writer: PdfWriter, lines: list[str], font_refs: dict[str, Any
             font_name = "/F2" if _is_bold_line(line) else "/F1"
             commands.append(f"{font_name} 10 Tf")
             commands.append(f"1 0 0 1 {_text_x(line)} {y_position} Tm")
-            commands.append(f"({_escape_pdf_text(line)}) Tj")
+            commands.append(f"({escape_pdf_text(line)}) Tj")
         y_position -= 14
         if _draw_rule_after(line):
             commands.extend(
@@ -289,7 +275,7 @@ def build_cover_letter_lines(
         _formatted_date(generated_date),
         "",
         "U.S. Citizenship and Immigration Services",
-        *_lockbox_address_lines(lockbox_address_lines),
+        *(lockbox_address_lines or ["[Lockbox Address - depends on your filing location]"]),
         "",
         (
             "RE: Concurrent Forms I-130 and I-485 (Marriage-Based)"

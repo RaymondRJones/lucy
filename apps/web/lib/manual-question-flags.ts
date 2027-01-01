@@ -12,7 +12,7 @@ type FlagPage = {
 
 export type ManualQuestionFlags = Record<string, true>;
 
-export type ManualQuestionFlagSummary = {
+type ManualQuestionFlagSummary = {
   pageId: string;
   pageTitle: string;
   questionId: string;

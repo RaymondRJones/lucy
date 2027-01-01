@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from case_helpers import create_case, make_client_session, make_session
 from pypdf import PdfReader
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
-from app.cli.seed_happy_path import PRESCREEN_ANSWERS
-from app.cli.seed_packet_scenarios import SCENARIOS, _create_case, _scenario_answers
-from app.db.session import get_session
+from app.cli.seed_happy_path import PRESCREEN_ANSWERS, _create_case
+from app.cli.seed_packet_scenarios import SCENARIOS, _scenario_answers
 from app.main import app
 from app.models.entities import CaseRecord
 from app.services.filing_validation import validate_case_filings
@@ -19,20 +17,6 @@ from app.services.intake import country_name, derive_case_facts, get_merged_case
 from app.services.packet_assembly import assemble_packet_pdf
 from app.services.prescreen import evaluate_prescreen, get_prescreen_state, save_prescreen_answers
 from app.services.qa import run_qa
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
-
-
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="Prescreen case", workflow_type="marriage_concurrent")
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
 
 
 def test_prescreen_branches_to_i130_when_not_filed():
@@ -203,7 +187,7 @@ def test_prescreen_pauses_forms_when_i130_status_is_unknown():
 
 def _seeded_case(session: Session, scenario=SCENARIOS[0]) -> CaseRecord:
     answers = _scenario_answers(scenario)
-    case = _create_case(session, scenario, answers)
+    case = _create_case(session, scenario.case_name)
     upsert_intake_step(session, case.id, "scenario", answers)
     save_prescreen_answers(session, case.id, PRESCREEN_ANSWERS)
     return case
@@ -243,20 +227,17 @@ def test_saved_address_history_clears_the_prescreen_address_flag():
 
 
 def test_saving_a_blocked_prescreen_updates_the_stored_readiness():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-    case = _seeded_case(session)
-    case.readiness_label = "Ready to print and assemble"
-    session.add(case)
-    session.commit()
-    app.dependency_overrides[get_session] = lambda: session
+    client, session = make_client_session()
     try:
-        response = TestClient(app).post(
+        case = _seeded_case(session)
+        case.readiness_label = "Ready to print and assemble"
+        session.add(case)
+        session.commit()
+        response = client.post(
             f"/api/v1/cases/{case.id}/prescreen", json={"answers": {"i130_filing_status": "denied_revoked_withdrawn"}}
         )
     finally:
-        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.clear()
 
     assert response.status_code == 200
     session.refresh(case)
@@ -337,19 +318,15 @@ def test_generated_i130a_part_3_carries_the_foreign_employer(tmp_path):
 
 
 def test_saving_prescreen_refreshes_an_existing_checklist():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-    case = _seeded_case(session)
-    app.dependency_overrides[get_session] = lambda: session
+    client, session = make_client_session()
     try:
-        client = TestClient(app)
+        case = _seeded_case(session)
         client.post(f"/api/v1/cases/{case.id}/checklist/generate")
         before = {item["code"]: item["applicability"] for item in client.get(f"/api/v1/cases/{case.id}/checklist").json()["items"]}
         response = client.post(f"/api/v1/cases/{case.id}/prescreen", json={"answers": {"first_marriage_for_both": False}})
         after = {item["code"]: item["applicability"] for item in client.get(f"/api/v1/cases/{case.id}/checklist").json()["items"]}
     finally:
-        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.clear()
 
     assert response.status_code == 200
     assert before["prior_marriage_termination_records"] == "not_applicable"
