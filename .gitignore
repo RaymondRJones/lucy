@@ -31,4 +31,4 @@ storage/uploads/*
 # Avoid accidentally adding personal PDFs outside approved public fixtures/templates.
 *.pdf
 !blank-immigration-documents/*.pdf
-!docs/postman/fixtures/*.pdf
+!apps/web/e2e/sample-upload.pdf

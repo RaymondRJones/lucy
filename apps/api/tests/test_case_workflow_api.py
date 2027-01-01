@@ -352,6 +352,21 @@ def test_payment_files_are_found_after_an_interrupted_or_blocked_packet(client, 
     assert not single.exists()
 
 
+def test_routes_without_their_own_tests_answer(client):
+    case_id = _case(client)
+    case_url = f"{API}/cases/{case_id}"
+    item = client.post(f"{case_url}/checklist/generate").json()["items"][0]
+
+    assert client.patch(f"{API}/checklist-items/{item['id']}", json={"completion_status": "uploaded"}).json()["id"] == item["id"]
+    assert client.post(f"{case_url}/invite", json={"email": "spouse@example.com", "role": "beneficiary"}).is_success
+    assert client.post(f"{case_url}/intake/step", json={"step_key": "baseline", "payload": {"has_children": False}}).is_success
+    assert client.get(f"{case_url}/intake").json()["merged"]["has_children"] is False
+    assert client.post(f"{case_url}/intake/submit").status_code == 422  # Required answers are missing.
+    assert client.get(f"{case_url}/readiness").is_success
+    for path in ("countries/CO", "explanations", "uscis-requirements", "i485-questionnaire"):
+        assert client.get(f"{API}/content/{path}").json()
+
+
 def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session):
     case_id = _case(client)
     _upload(client, case_id, "form_i485", _pdf_bytes(), "signed-i485.pdf")

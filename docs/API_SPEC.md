@@ -16,7 +16,7 @@ The API has no login, so it refuses requests that other websites could send thro
   header must be `same-origin` or `none`. Anything else returns 403 with a `detail` message, before the route runs.
 - `GET` routes do not change case data and have no origin check, because generated PDFs open as plain links. CORS still
   stops other sites from reading the replies.
-- Requests with neither header, such as curl, Postman, and tests, are allowed. These checks do not stop other programs on
+- Requests with neither header, such as curl and tests, are allowed. These checks do not stop other programs on
   the same computer or, in LAN mode, other devices on the network.
 
 Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address and shared name.

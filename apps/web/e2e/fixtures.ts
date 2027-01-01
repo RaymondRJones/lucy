@@ -4,7 +4,7 @@ import { test as base, expect, type APIRequestContext, type Page } from "@playwr
 
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 export const API_URL = `${process.env.NEXT_PUBLIC_API_BASE_URL}/api/v1`;
-export const SAMPLE_PDF = path.join(REPO_ROOT, "docs/postman/fixtures/sample-upload.pdf");
+export const SAMPLE_PDF = path.join(__dirname, "sample-upload.pdf");
 
 // A made-up couple with every form answered and every file attached.
 function seedCompleteCase(): string {
