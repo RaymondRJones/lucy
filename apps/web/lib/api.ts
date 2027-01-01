@@ -38,6 +38,8 @@ export function apiUrl(path: string) {
   return `${apiBaseUrl()}${path}`;
 }
 
+const API_FAILED_MESSAGE = "Something went wrong while talking to the API.";
+
 function formatFieldPath(location: unknown) {
   if (!Array.isArray(location)) {
     return "field";
@@ -71,11 +73,43 @@ function apiErrorMessage(payload: unknown) {
       return messages.slice(0, 4).join("; ") + (messages.length > 4 ? `; plus ${messages.length - 4} more` : "");
     }
   }
-  return "Something went wrong while talking to the API.";
+  return API_FAILED_MESSAGE;
 }
 
 export const API_UNREACHABLE_MESSAGE =
   "Could not reach the Lucy API on this computer. Start it with npm run dev:api, then select Try again.";
+
+function canFetch(url: string, init?: RequestInit) {
+  return fetch(url, { ...init, cache: "no-store" }).then(
+    () => true,
+    () => false,
+  );
+}
+
+// The browser reports a stopped server, a refused page address, and a crashed request the same way.
+async function connectionErrorMessage() {
+  const healthUrl = apiUrl("/health");
+  if (await canFetch(healthUrl)) {
+    return API_FAILED_MESSAGE;
+  }
+  // Without CORS the reply is unreadable, but getting one means the server is up.
+  if (await canFetch(healthUrl, { mode: "no-cors" })) {
+    return `The Lucy API is running but does not accept pages opened at ${window.location.origin}. Open Lucy at http://localhost:3000, or at an address printed by npm run dev:lan.`;
+  }
+  return API_UNREACHABLE_MESSAGE;
+}
+
+async function responseErrorMessage(response: Response) {
+  const body = await response.text().catch(() => "");
+  if (body === "Invalid host header") {
+    return `The Lucy API does not answer to the address ${apiBaseUrl()}. Check NEXT_PUBLIC_API_BASE_URL in apps/web/.env.local.`;
+  }
+  try {
+    return apiErrorMessage(JSON.parse(body));
+  } catch {
+    return API_FAILED_MESSAGE;
+  }
+}
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
@@ -89,13 +123,11 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       cache: "no-store",
     });
   } catch {
-    // fetch rejects only when the server cannot be reached at all.
-    throw new Error(API_UNREACHABLE_MESSAGE);
+    throw new Error(await connectionErrorMessage());
   }
 
   if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(apiErrorMessage(payload));
+    throw new Error(await responseErrorMessage(response));
   }
 
   if (response.status === 204) {
@@ -182,12 +214,11 @@ export async function uploadBinary(uploadUrl: string, file: File) {
   const response = await fetch(`${apiBaseUrl()}${uploadUrl}`, {
     method: "POST",
     body: formData,
-  }).catch(() => {
-    throw new Error(API_UNREACHABLE_MESSAGE);
+  }).catch(async () => {
+    throw new Error(await connectionErrorMessage());
   });
   if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload?.detail || "Binary upload failed.");
+    throw new Error(await responseErrorMessage(response));
   }
   return response.json();
 }
