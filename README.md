@@ -75,8 +75,9 @@ npm run dev:lan
 ```
 
 The command detects your LAN IPv4 address, starts the API on `0.0.0.0:8000`, starts the web app on
-`0.0.0.0:3000`, points the frontend at the API on the same host name used in the browser, and opens
-CORS only for the LAN web origins plus localhost. It prints a friendly `.local` URL when your machine
+`0.0.0.0:3000`, points the frontend at the API on the same host name used in the browser, and lets
+the API accept only the two addresses it prints plus localhost. Opening Lucy by any other name for this
+computer is refused; pass that name with `--name`. It prints a friendly `.local` URL when your machine
 advertises one, plus a numeric fallback:
 
 ```text
@@ -108,6 +109,20 @@ it automatically; the numeric fallback works when name lookup does not.
 
 Only use LAN mode on a trusted network. Anyone who can reach the shared URL while it is running may
 be able to view or edit local case data in `storage/app.db` and uploaded/generated files.
+
+### Who can reach the API
+
+Lucy has no login. The API answers only to `localhost` and `127.0.0.1`, and accepts changes only from pages on ports 3000
+to 3002 of this computer, so other websites open in your browser cannot read or change your case. To use another address
+or port without LAN mode, set these JSON lists before starting the API:
+
+```bash
+export GREEN_CARD_PACKET_ALLOWED_HOSTS='["localhost", "127.0.0.1"]'
+export GREEN_CARD_PACKET_CORS_ORIGINS='["http://localhost:3005"]'
+```
+
+Command-line tools such as curl still work, so these checks do not stop another program on your computer or, in LAN mode,
+another device on your network. Details are in [docs/API_SPEC.md](docs/API_SPEC.md).
 
 ### Removing personal data
 

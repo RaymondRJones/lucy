@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -1034,7 +1034,7 @@ def test_filing_validation_route_returns_structured_form_issues():
 
         response = client.post(
             f"/api/v1/cases/{case.id}/filing-validation",
-            json={"form_codes": ["form_i485"], "template_paths": {"form_i485": "missing-template.pdf"}},
+            json={"form_codes": ["form_i485"]},
         )
 
         assert response.status_code == 200
@@ -1042,6 +1042,30 @@ def test_filing_validation_route_returns_structured_form_issues():
         assert payload["summary"]["status"] == "blocked"
         assert payload["forms"][0]["form_code"] == "form_i485"
         assert any(issue["code"].endswith("_missing_required") for issue in payload["forms"][0]["issues"])
+    finally:
+        app.dependency_overrides.clear()
+        session.close()
+
+
+def test_filing_validation_route_ignores_a_client_chosen_template_path(tmp_path):
+    outside_pdf = tmp_path / "outside.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    writer.write(outside_pdf)
+    client, session = make_client_session()
+    try:
+        case = create_case(session)
+        session.commit()
+        url = f"/api/v1/cases/{case.id}/filing-validation"
+
+        default = client.post(url, json={"form_codes": ["form_i485"]}).json()["forms"]
+        requested = client.post(
+            url, json={"form_codes": ["form_i485"], "template_paths": {"form_i485": str(outside_pdf)}}
+        ).json()["forms"]
+
+        assert requested == default
+        assert "outside.pdf" not in str(requested)
+        assert "template_paths" not in client.get("/openapi.json").text
     finally:
         app.dependency_overrides.clear()
         session.close()

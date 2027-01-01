@@ -5,10 +5,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
 from app.core.config import settings
+from app.core.request_guard import add_request_guards
 from app.db.session import create_db_and_tables
 
 
@@ -26,13 +26,7 @@ app = FastAPI(
     description="Lucy API for a local, marriage-based I-485 packet workspace.",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+add_request_guards(app, settings)
 
 app.include_router(router, prefix=settings.api_prefix)
 

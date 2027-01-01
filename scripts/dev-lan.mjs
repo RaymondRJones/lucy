@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
 
+import { lanApiEnv } from "./lan-access.mjs";
 import { PYTHON, requirePython } from "./python.mjs";
 
 const DEFAULT_WEB_PORT = 3000;
@@ -147,12 +148,6 @@ const shareHost = argValue("--name", process.env.LAN_SHARE_HOST ?? detectLocalNa
 const webUrl = `http://${lanHost}:${webPort}`;
 const friendlyWebUrl = `http://${shareHost}:${webPort}`;
 const friendlyApiUrl = `http://${shareHost}:${apiPort}`;
-const corsOrigins = [
-  webUrl,
-  friendlyWebUrl,
-  `http://localhost:${webPort}`,
-  `http://127.0.0.1:${webPort}`,
-];
 
 if (!(await canListen(webPort))) {
   console.error(`Port ${webPort} is already in use. Stop the web server or pass --web-port <port>.`);
@@ -180,7 +175,7 @@ Press Ctrl+C to stop broadcasting.
 
 const apiEnv = {
   ...process.env,
-  GREEN_CARD_PACKET_CORS_ORIGINS: JSON.stringify(corsOrigins),
+  ...lanApiEnv({ lanHost, shareHost, webPort }),
 };
 const webEnv = {
   ...process.env,

@@ -41,7 +41,8 @@ The case endpoint validates current DB state and saved form answers without muta
 The request can include:
 
 - `form_codes`: list of validators to run
-- `template_paths`: map of form code to a local blank PDF path for field coverage checks
+
+Field coverage checks always use the blank PDFs in `blank-immigration-documents/`. The request cannot name another file.
 
 ## Validation Output Model
 

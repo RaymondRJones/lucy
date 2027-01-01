@@ -911,3 +911,16 @@ def test_saved_answers_are_compared_with_the_newest_upload(session):
     assert code in _review(session, case)[0]
     upload(2, married)
     assert code not in _review(session, case)[0]
+
+
+def test_upload_filename_from_the_client_cannot_leave_the_upload_folder_or_be_too_long(client: TestClient):
+    case_id = _case(client)
+
+    for name in ("../../outside.pdf", "C:\\Windows\\outside.pdf", f"{'long name ' * 25}.pdf"):
+        upload_id, response = _send(client, case_id, "photos_together", _pdf_bytes(), name)
+
+        assert response.status_code == 200
+        stored = settings.upload_dir / response.json()["stored_filename"]
+        assert stored.resolve().parent == settings.upload_dir.resolve()
+        assert stored.name.startswith(upload_id)
+        assert stored.is_file()
