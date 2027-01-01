@@ -18,7 +18,7 @@ from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, Na
 from sqlmodel import Session, select
 
 from app.content.fee_schedule import G1450_FORM_FEES
-from app.content.packet_mailing import LOCKBOX_ADDRESS_CAVEAT, mailing_recommendation_for_location
+from app.content.packet_mailing import LOCKBOX_ADDRESS_NOTE, mailing_recommendation_for_location
 from app.content.packet_ordering import (
     I130_REPEATED_EVIDENCE_CODES,
     I130_SECTION_UPLOAD_CODES,
@@ -1393,7 +1393,7 @@ def _append_closing_warnings(
     if mailing_recommendation is None:
         builder.warnings.append("Select the filer location before mailing so Lucy can show USCIS lockbox guidance.")
     else:
-        builder.warnings.append(LOCKBOX_ADDRESS_CAVEAT)
+        builder.warnings.append(LOCKBOX_ADDRESS_NOTE)
 
 
 def assemble_packet_pdf(

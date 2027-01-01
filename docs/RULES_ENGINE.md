@@ -122,8 +122,8 @@ set and ends with an I-130 section holding Forms I-130 and I-130A, petitioner an
 the marriage certificate, prior-marriage records, and the single copy of bona fide marriage evidence. USCIS sets no
 order between Forms I-130 and I-485, so section placement follows `i-485-complete-package-req.md`. Photos and civil
 documents repeat because each filing needs its own copy. A blank status keeps the I-485-only packet and adds a warning.
-Mailing guidance carries `LOCKBOX_ADDRESS_CAVEAT` (checked 2026-11-01): USCIS's Oct. 7, 2026 alert does not say whether
-family-based filings moved, so filers are told to confirm the address until that is settled. `npm run check:uscis` compares
+Mailing guidance carries `LOCKBOX_ADDRESS_NOTE` (checked 2026-12-31): USCIS moved family-based filings on Dec. 1, 2026 and accepts prior locations only through a Jan. 4, 2027 postmark.
+`npm run check:uscis` compares
 the family-based chart's states and addresses with the stored table on every run, so a change under an unchanged date is caught.
 A freshly generated payment form replaces any uploaded payment PDF, which is reported as skipped so fees are not paid twice.
 Bank-account payment uses the same flow through Form G-1650, with one payment form per payable filing and one payment
@@ -204,6 +204,10 @@ It is intentionally separate from persisted packet QA:
   I-131, I-864, and G-1145.
 - I-765 Items 2-4 and I-131 Part 2 Item 2 take other names as "Family name, Given name Middle name", one per line. Lines
   without a comma go to the additional information section as written, since the family name cannot be identified.
+- The I-131 map follows the 04/22/26 edition (verified 2026-12-31, https://www.uscis.gov/i-131). Contact details moved to Part 9
+  and additional information to Part 12. Part 2 Item 2 now asks for the birth date used with each other name, which Lucy leaves
+  blank with a warning. The instructions ask for a travel explanation only when Form I-131 is filed separately from Form I-485,
+  so that checklist item is recommended rather than required.
 - I-130A employment history fills Employer 1 and 2 when structured and otherwise goes to Part 7. The more specific current
   employer answers win over the history's first row.
 - A critical prescreen flag, such as a denied Form I-130, is a blocking QA issue and is named in packet warnings, and the I-485 and
@@ -254,7 +258,7 @@ It is intentionally separate from persisted packet QA:
   core beneficiary identity/travel facts, current address, tracked I-94/passport evidence, and I-485 basis presence
 - `form_i131` is supported as an optional partial validator for the pending-I-485 advance parole path, checking
   core beneficiary identity/admission facts, proposed travel facts, tracked passport-photo, official photo-ID,
-  I-94/status, and travel-explanation evidence, I-485 basis presence, and first-pass PDF field-map coverage
+  and I-94/status evidence, I-485 basis presence, and first-pass PDF field-map coverage
 - unsupported requested forms return structured roadmap issues instead of silently passing
 
 ## Upload linking

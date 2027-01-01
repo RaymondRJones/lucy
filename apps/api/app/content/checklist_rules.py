@@ -347,10 +347,11 @@ CHECKLIST_TEMPLATES = [
         label="Advance parole travel explanation and evidence",
         owner_role="beneficiary",
         description="Explanation and supporting proof showing why advance parole travel is requested.",
-        why_needed="USCIS instructions for advance parole ask for an explanation or evidence showing the circumstances that warrant issuance.",
+        why_needed="USCIS instructions ask for this when Form I-131 is filed separately from Form I-485. Filed together, it is optional support.",
         what_to_save_now="Save employer letters, school letters, humanitarian evidence, itinerary notes, or other proof that explains the travel need.",
+        default_applicability="recommended",
         when_all=("concurrent_filing_eligible", "wants_i131"),
-        conditional_reason="Only needed if Form I-131 is part of this packet.",
+        conditional_reason="Only needed if Form I-131 is filed separately from Form I-485.",
     ),
     ChecklistTemplate(
         code="review_current_fees",

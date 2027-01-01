@@ -179,12 +179,12 @@ def test_packet_merges_one_g1650_per_fee_and_keeps_bank_details_out_of_manifest(
     [("form_i130", "675.00"), ("form_i485", "1440.00"), ("form_i765", "260.00"), ("form_i131", "630.00")],
 )
 def test_fee_table_matches_verified_g1055_edition(code: str, fee: str):
-    assert FEE_SCHEDULE_EDITION == "10/26/26"
+    assert FEE_SCHEDULE_EDITION == "11/30/26"
     assert G1450_FORM_FEES[code]["paper_fee"] == fee
 
 
 def test_every_location_has_a_mailing_recommendation_with_verification_date():
     for location in LOCKBOX_BY_LOCATION:
         recommendation = mailing_recommendation_for_location(location)
-        assert recommendation["verified_on"] == "2026-11-01"
-        assert "Oct. 7, 2026" in recommendation["note"]
+        assert recommendation["verified_on"] == "2026-12-31"
+        assert "Dec. 1, 2026" in recommendation["note"]

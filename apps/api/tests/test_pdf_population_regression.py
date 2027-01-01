@@ -289,9 +289,9 @@ def expected_i131(p: Profile) -> Expected:
             "P7_Line2_Purpose[0]": p["i131_travel_purpose"],
             "P7_Line3_ListCountries[0]": p["i131_countries_to_visit"],
             "P7_Line5_ExpectedLengthTrip[0]": str(p["i131_expected_trip_length"]),
-            "Part10_Line1_DayPhone[0]": p["beneficiary_phone"],
-            "Part10_Line2_MobilePhone[0]": p["beneficiary_mobile_phone"],
-            "Part10_Line3_Email[0]": p["beneficiary_email"],
+            "Part9_Line1_DayPhone[0]": p["beneficiary_phone"],
+            "Part9_Line2_MobilePhone[0]": p["beneficiary_mobile_phone"],
+            "Part9_Line3_Email[0]": p["beneficiary_email"],
         },
         on={"Part2_Line8_Gender[1]" if p["beneficiary_sex"] == "male" else "Part2_Line8_Gender[0]"},
     )

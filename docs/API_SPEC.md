@@ -101,7 +101,7 @@
   - uploaded files are merged only when they are confirmed, part of the I-485 packet document order from `i-485-complete-package-req.md`, stored as PDFs, and readable by `pypdf` or the local PDF normalization fallback; when generated forms are included, uploaded copies of generated forms such as I-485/I-864/I-765/I-131/G-1145 are skipped to avoid duplicate forms; shared identity/I-94/photo uploads are included once in the packet rather than repeated under I-765/I-131; unreadable, non-PDF, incomplete, unmapped, and I-130/I-130A petition uploads are returned in `skipped_documents`
   - response includes the PDF download URL, manifest JSON download URL, total page count, included/skipped document lists, warnings, and a mailing recommendation when `state_code` matches the USCIS family-based lockbox chart
   - manifest JSON includes generated date, selected location/carrier, total pages, included/skipped document metadata, warnings, mailing recommendation, USCIS lockbox source last-reviewed date, scanner-friendly printing guidance, app verification date, and USCIS mail-assembly guidance sources verified on `2026-05-09`
-  - mailing-address content is sourced from the USCIS Lockbox Filing Locations Chart for Certain Family-Based Forms, last reviewed by USCIS on `2024-10-11` and app-verified on `2026-04-30`
+  - mailing-address content is sourced from the USCIS Lockbox Filing Locations Chart for Certain Family-Based Forms, last reviewed by USCIS on `2026-12-01` and app-verified on `2026-12-31`
 - `GET /cases/{case_id}/packet-assembly/manifests/{filename}`
   - download a generated packet manifest JSON for that case from `storage/generated/`; filenames must be case-prefixed and remain inside the generated output directory
 
@@ -143,7 +143,7 @@
   - request body is optional; by default validates `form_i485` and a sponsor preflight for `form_i864`
   - `form_i130` and `form_i130a` can be requested explicitly for partial relationship-petition and spouse-biographic validation
   - `form_i765` can be requested explicitly for partial adjustment-pending `(c)(9)` employment authorization validation
-  - `form_i131` can be requested explicitly for partial pending-I-485 advance parole validation, including tracked photo-ID, I-94/status, passport-photo, travel-explanation, and I-485-basis evidence checks
+  - `form_i131` can be requested explicitly for partial pending-I-485 advance parole validation, including tracked photo-ID, I-94/status, passport-photo, and I-485-basis evidence checks
   - `form_g1145` can be requested explicitly for optional e-notification contact validation
   - optional `form_codes` narrows or expands the requested form list
   - optional `template_paths` maps form codes to blank local PDFs for PDF field-name coverage checks

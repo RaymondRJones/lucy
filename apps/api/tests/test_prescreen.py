@@ -270,7 +270,7 @@ def test_blocked_prescreen_is_named_in_the_packet_warnings(tmp_path):
         warning.startswith("Prescreen found issues") and "I-130 status needs review" in warning
         for warning in result.warnings
     )
-    assert any("Oct. 7, 2026" in warning for warning in result.warnings)
+    assert any("Dec. 1, 2026" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize(

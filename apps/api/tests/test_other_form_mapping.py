@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from uuid import uuid4
 
 from pypdf import PdfReader
@@ -20,7 +21,13 @@ from app.services.family_pdf import (
     generate_i130_pdf,
 )
 from app.services.form_ingestion import build_form_answer_proposals_from_case_data
-from app.services.form_pdf import NON_PDF_CONTROL_QUESTIONS, OTHER_NAME_MAPPINGS, build_form_pdf_field_payload
+from app.services.form_pdf import (
+    I131_OTHER_NAME_BIRTH_DATE_WARNING,
+    NON_PDF_CONTROL_QUESTIONS,
+    OTHER_NAME_MAPPINGS,
+    build_form_pdf_field_payload,
+    generate_form_pdf_from_answers,
+)
 from app.services.pdf_fields import (
     employment_continuation_line,
     template_field_names,
@@ -48,6 +55,16 @@ def test_other_names_reach_the_supplemental_forms(form_key: str, template: str, 
     assert "Ana Lopez" in payload.text_values[OTHER_NAME_MAPPINGS[form_key].continuation_slot[3]]
     assert payload.missing_template_fields == []
     assert payload.unmapped_answered_questions == []
+
+
+def test_i131_says_birth_dates_for_other_names_are_left_blank(tmp_path: Path) -> None:
+    def warnings_for(answers: dict) -> list[str]:
+        return generate_form_pdf_from_answers(
+            case_id=uuid4(), form_key="i131", answers=answers, output_path=tmp_path / "i131.pdf"
+        ).warnings
+
+    assert I131_OTHER_NAME_BIRTH_DATE_WARNING in warnings_for({"beneficiary_other_names": "Rivera, Ana"})
+    assert I131_OTHER_NAME_BIRTH_DATE_WARNING not in warnings_for({"beneficiary_last_name": "Rivera"})
 
 
 def test_other_names_that_do_not_fit_are_reported() -> None:
@@ -332,6 +349,8 @@ def test_i131_leaves_overseas_location_blank_for_a_us_delivery_address():
         "i131", {**answers, "i131_processing_location": "overseas_office"}, _available("i-131")
     )
 
+    assert domestic.checkbox_values == {"P4_Line7a[0]": "/A"}
+    assert overseas.checkbox_values == {"P4_Line7a[1]": "/B"}
     assert "Colombia" not in domestic.text_values.values()
     assert "Colombia" in overseas.text_values.values()
     assert "Bogota" in overseas.text_values.values()

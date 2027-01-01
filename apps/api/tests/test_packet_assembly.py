@@ -90,7 +90,22 @@ def test_packet_mailing_routes_california_to_chicago_lockbox():
         "P.O. Box 805887",
         "Chicago, IL 60680",
     ]
-    assert recommendation["source_last_reviewed"] == "2024-10-11"
+    assert recommendation["source_last_reviewed"] == "2026-12-01"
+
+
+@pytest.mark.parametrize(
+    ("states", "lockbox"),
+    [
+        ("GA MS VA WV", "USCIS Dallas Lockbox"),
+        ("KS NE NY ND SD", "USCIS Phoenix Lockbox"),
+        ("DE IN IA MD MI MO NC PA WI AS", "USCIS Chicago Lockbox"),
+    ],
+)
+def test_packet_mailing_follows_the_dec_2026_chart(states: str, lockbox: str):
+    for state in states.split():
+        recommendation = mailing_recommendation_for_location(state)
+        assert recommendation is not None
+        assert recommendation["lockbox"] == lockbox
 
 
 def test_packet_mailing_routes_texas_private_carrier_to_dallas_lockbox():
@@ -174,7 +189,7 @@ def test_packet_assembly_merges_valid_uploads_and_reports_invalid_pdfs(tmp_path,
     assert manifest["generated_pdf"].endswith("-full-packet.pdf")
     assert manifest["total_page_count"] == 1
     assert manifest["selected_carrier"] == "usps"
-    assert manifest["lockbox_source_last_reviewed"] == "2024-10-11"
+    assert manifest["lockbox_source_last_reviewed"] == "2026-12-01"
     assert manifest["packet_outline_source_path"] == PACKET_OUTLINE_SOURCE_PATH
     assert manifest["packet_assembly_guidance_verified_on"] == "2026-05-09"
     assert manifest["scanner_friendly_printing_guidance"]["payment_first_when_present"] is True

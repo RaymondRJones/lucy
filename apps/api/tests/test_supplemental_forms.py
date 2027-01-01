@@ -417,7 +417,7 @@ def sample_i130a_answers() -> dict[str, object]:
 def test_supplemental_questionnaires_are_source_dated():
     assert set(SUPPLEMENTAL_FORM_CONFIGS) == {"i130", "i130a", "i765", "i131", "i864"}
     for form_key, config in SUPPLEMENTAL_FORM_CONFIGS.items():
-        assert config["verified_on"] in {"2026-04-28", "2026-04-29", "2026-05-01", "2026-05-09"}
+        assert config["verified_on"] in {"2026-04-28", "2026-05-01", "2026-05-09", "2026-12-31"}
         assert config["official_url"].startswith("https://www.uscis.gov/")
         assert len(config["pages"]) >= 3
         assert all(question["pdf_ref"] for question in all_supplemental_form_questions(form_key))
