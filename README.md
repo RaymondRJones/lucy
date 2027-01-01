@@ -56,6 +56,9 @@ npm run dev:api
 
 The `npm run` commands find the virtual environment on either system.
 
+In a git worktree, skip the install. The `npm run` commands use the main checkout's environment with the worktree's own
+code. If the worktree changes `apps/api/pyproject.toml` or `requirements-dev.lock`, they ask you to create one there.
+
 ### Web
 
 ```bash
