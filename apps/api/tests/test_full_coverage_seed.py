@@ -20,6 +20,8 @@ from app.services.form_pdf import TEXT_FIELD_MAP as FORM_TEXT_FIELD_MAP
 from app.services.i485_pdf import TEXT_FIELD_MAP as I485_TEXT_FIELD_MAP
 from app.services.i485_pdf import build_i485_pdf_field_payload
 
+pytestmark = pytest.mark.slow
+
 # Mappings the persona cannot reach: one side of a branch that excludes the other, or a box its answers leave empty.
 EXCLUSIVE_BRANCHES_LEFT_BLANK: dict[str, set[str]] = {
     # Item 61 asks for a grade only below a diploma; Item 84 only after evading wartime service.

@@ -53,9 +53,19 @@ That command ingests the `MARRIAGE_EVIDENCE/` folder into the local case workspa
 
 ## Test, Lint, And Typecheck Commands
 
-Run the smallest relevant set for the files you changed. For broad or risky changes, run all of them.
+Run the smallest relevant set for the files you changed. The full API suite is by far the most expensive command here
+(about 7.5 CPU minutes and 1.5 GB of memory), and several agents often share one computer. So:
+
+1. While working, run only the test files for what you changed: `node scripts/python.mjs -m pytest apps/api/tests/test_x.py`.
+2. Before committing, run `npm run test:api:fast`, which leaves out the tests that fill, merge, or render whole PDFs.
+3. If you are opening a pull request, leave the full `npm run test:api` to CI. Otherwise run it once, on the final code.
+4. When several worktrees will be merged together, run the full suite once on the combined branch, not once in each.
+5. Run one test command at a time. Never start a second full run while one is going.
+
+Say in the handoff which of these you ran.
 
 ```bash
+npm run test:api:fast
 npm run test:api
 npm run lint:api
 npm run lint:web
@@ -72,7 +82,8 @@ Notes:
 - Tests write to a temporary directory set up in `apps/api/tests/conftest.py`, never to `storage/`.
 - After changing Python dependencies in `apps/api/pyproject.toml`, regenerate `apps/api/requirements-dev.lock` with `uv pip compile apps/api/pyproject.toml --extra dev --universal --python-version 3.13 --no-header --no-annotate -o apps/api/requirements-dev.lock`.
 - `npm run build:web` is the main confidence check for frontend integration issues.
-- If you change ingestion, checklist, QA, or USCIS content behavior, run `npm run test:api`.
+- If you change ingestion, checklist, QA, or USCIS content behavior, the full suite must pass before merging, in CI or locally.
+- Mark a new API test `@pytest.mark.slow` if it assembles a packet or takes more than about 4 seconds.
 
 ## Coding Conventions
 
@@ -175,10 +186,10 @@ A change is done when all of the following are true:
 
 Minimum verification by change type:
 
-- API/business-logic change: `npm run test:api`
+- API/business-logic change: the affected test files and `npm run test:api:fast`, then the full suite in CI or once locally
 - Frontend change: `npm run typecheck:web` and `npm run build:web`
 - Web UX/presentation change: also run `npm run lint:web` when practical
-- Ingestion/rules/QA change: `npm run test:api`, then re-run `npm run ingest:evidence` if the change affects imported case behavior
+- Ingestion/rules/QA change: the same, then re-run `npm run ingest:evidence` if the change affects imported case behavior
 
 ## PR And Commit Expectations
 

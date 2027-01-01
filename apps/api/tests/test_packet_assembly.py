@@ -17,6 +17,8 @@ from app.services import form_readiness, packet_assembly
 from app.services.intake import derive_case_facts, get_merged_case_intake, upsert_intake_step
 from app.services.packet_assembly import _packet_form_sequence, assemble_packet_pdf
 
+pytestmark = pytest.mark.slow
+
 
 def make_session() -> Session:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})

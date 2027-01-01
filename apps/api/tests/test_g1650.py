@@ -126,6 +126,7 @@ def test_packet_request_rejects_two_payment_methods():
         PacketAssemblyGenerateRequest(g1450_payment=card, g1650_payment=G1650BankDetailsWrite(**bank_payload()))
 
 
+@pytest.mark.slow
 def test_packet_merges_one_g1650_per_fee_and_keeps_bank_details_out_of_manifest(tmp_path: Path):
     session = make_session()
     case = create_case(session)
