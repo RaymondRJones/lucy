@@ -13,12 +13,6 @@ from app.models.entities import UploadedDocument, UploadStatus, utcnow
 from app.schemas.common import UploadConfirmRequest, UploadRequestCreate
 from app.services.audit import log_action
 
-ALLOWED_UPLOAD_TYPES = {
-    "application/pdf",
-    "image/jpeg",
-    "image/jpg",
-    "image/png",
-}
 LANGUAGES_NOT_NEEDING_TRANSLATION = {"english", "en", "unknown"}
 
 
@@ -92,6 +86,11 @@ def confirm_upload(session: Session, upload: UploadedDocument, payload: UploadCo
     if payload.extraction_confidence is not None:
         upload.extraction_confidence = payload.extraction_confidence
 
+    if payload.replace_existing and upload.checklist_item_code:
+        for previous in list_case_uploads(session, upload.case_id):
+            if previous.id != upload.id and previous.checklist_item_code == upload.checklist_item_code:
+                _remove_upload(session, previous)
+
     upload.upload_status = UploadStatus.confirmed.value
     upload.updated_at = utcnow()
     session.add(upload)
@@ -112,12 +111,14 @@ def list_case_uploads(session: Session, case_id: UUID) -> list[UploadedDocument]
     )
 
 
-def delete_upload(session: Session, upload: UploadedDocument) -> None:
-    """Deletes the upload's record and its stored file, if any."""
+def _remove_upload(session: Session, upload: UploadedDocument) -> None:
     if upload.stored_filename:
-        path = Path(settings.upload_dir / upload.stored_filename)
-        if path.exists():
-            path.unlink()
+        Path(settings.upload_dir / upload.stored_filename).unlink(missing_ok=True)
     log_action(session, upload.case_id, "upload.deleted", {"upload_id": str(upload.id)})
     session.delete(upload)
+
+
+def delete_upload(session: Session, upload: UploadedDocument) -> None:
+    """Deletes the upload's record and its stored file, if any."""
+    _remove_upload(session, upload)
     session.commit()

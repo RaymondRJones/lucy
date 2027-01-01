@@ -77,7 +77,7 @@ FORM_LABELS = {
 G1450_PAYLOAD: dict[str, Any] = {
     "cardholder_name": "Jordan Lee Petitioner",
     "credit_card_type": "Mastercard",
-    "credit_card_number": "5555444433332222",
+    "credit_card_number": "5555555555554444",
     "expiration_month": "8",
     "expiration_year": "2028",
     "security_code": "321",
@@ -289,7 +289,7 @@ def test_answers_are_drawn_on_packet_pages_in_every_renderer(generated_forms, tm
     text = document[0].get_textpage().get_text_bounded()
     document.close()
 
-    assert "5555444433332222" in text.replace(" ", "")
+    assert "5555555555554444" in text.replace(" ", "")
     assert "/AcroForm" not in PdfReader(packet).trailer["/Root"]
 
 

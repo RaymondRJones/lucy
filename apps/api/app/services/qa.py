@@ -18,6 +18,14 @@ from app.models.entities import (
     UploadedDocument,
     utcnow,
 )
+from app.services.checklist import refresh_checklist_if_present
+from app.services.form_ingestion import get_form_state
+from app.services.form_readiness import (
+    FORM_KEY_BY_CHECKLIST_CODE,
+    completed_form_codes,
+    form_is_started,
+    missing_required_count,
+)
 from app.services.i485 import QUESTION_BY_ID, build_i485_form_fill_preview, evaluate_i485_answers, get_i485_state
 from app.services.intake import derive_case_facts, get_merged_case_intake, normalize_country
 from app.services.prescreen import get_prescreen_state
@@ -196,7 +204,7 @@ def _item_is_satisfied(
         return bool(facts.get("reviewed_current_fees"))
     if item.code == "review_form_editions":
         return bool(facts.get("reviewed_current_form_editions"))
-    return bool(upload_map.get(item.code))
+    return bool(upload_map.get(item.code)) or item.code in facts["completed_form_codes"]
 
 
 def _latest_representative_uploads(uploads: list[UploadedDocument]) -> list[UploadedDocument]:
@@ -596,6 +604,67 @@ def _i485_ingestion_issues(session: Session, case_id: UUID) -> list[QAIssue]:
     return issues
 
 
+def _supplemental_form_issues(
+    session: Session,
+    case_id: UUID,
+    items: list[CaseChecklistItem],
+    upload_map: dict[str, list[UploadedDocument]],
+) -> list[QAIssue]:
+    issues: list[QAIssue] = []
+    for item in items:
+        form_key = FORM_KEY_BY_CHECKLIST_CODE.get(item.code)
+        # The I-485 has its own checks.
+        if form_key in (None, "i485") or item.applicability == "not_applicable":
+            continue
+        if not form_is_started(session, case_id, form_key):
+            continue
+        for flag in get_form_state(session, case_id, form_key)["evaluation"]["flags"]:
+            issues.append(
+                _build_issue(
+                    case_id,
+                    flag["severity"],
+                    f"{form_key}_{flag['code']}_{flag['question_id']}",
+                    f"{item.label}: {flag['title']}",
+                    f"{flag['description']} Source: {flag['pdf_ref']}. Check this answer on the form page before filing.",
+                    item.code,
+                )
+            )
+        missing = missing_required_count(session, case_id, form_key)
+        if missing and not upload_map.get(item.code):
+            issues.append(
+                _build_issue(
+                    case_id,
+                    "blocking",
+                    f"{form_key}_missing_required_answers",
+                    f"{missing} required {item.label} {'answer is' if missing == 1 else 'answers are'} missing",
+                    "The form is incomplete until these are answered. Open its form page to see the list.",
+                    item.code,
+                )
+            )
+    return issues
+
+
+def _review_facts(session: Session, case_id: UUID, merged: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **derive_case_facts(merged),
+        "completed_form_codes": completed_form_codes(session, case_id),
+        "started_form_codes": {
+            code for code, form_key in FORM_KEY_BY_CHECKLIST_CODE.items() if form_is_started(session, case_id, form_key)
+        },
+    }
+
+
+def refresh_case_review(session: Session, case_id: UUID) -> None:
+    """Rebuilds a case's checklist and review results after its answers or files change.
+
+    Each is refreshed only if it already exists, so a new case is not reviewed before the user asks.
+    """
+    case = session.get(CaseRecord, case_id)
+    refresh_checklist_if_present(session, case_id)
+    if case and case.readiness_label != "Not started":
+        run_qa(session, case_id)
+
+
 def _prescreen_critical_issues(session: Session, case_id: UUID) -> list[QAIssue]:
     evaluation = get_prescreen_state(session, case_id)["evaluation"]
     return [
@@ -636,7 +705,7 @@ def run_qa(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict[str, An
     representative_uploads = _latest_representative_uploads(uploads)
 
     merged = get_merged_case_intake(session, case_id)
-    facts = derive_case_facts(merged)
+    facts = _review_facts(session, case_id, merged)
     expected_petitioner_name = " ".join(
         part for part in [merged.get("petitioner_first_name"), merged.get("petitioner_last_name")] if part
     )
@@ -670,6 +739,7 @@ def run_qa(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict[str, An
             intake_address_history_issues=_intake_address_history_issues,
             i485_ingestion_issues=_i485_ingestion_issues,
             prescreen_critical_issues=_prescreen_critical_issues,
+            supplemental_form_issues=_supplemental_form_issues,
         ),
     )
     issues = QARuleEngine().evaluate(qa_context)
@@ -708,5 +778,5 @@ def get_qa_results(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict
         )
     )
     upload_map = _build_upload_map(uploads)
-    facts = derive_case_facts(get_merged_case_intake(session, case_id))
+    facts = _review_facts(session, case_id, get_merged_case_intake(session, case_id))
     return issues, _readiness_summary(items, issues, upload_map, facts)

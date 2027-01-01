@@ -156,13 +156,11 @@ def test_packet_merges_one_g1650_per_fee_and_keeps_bank_details_out_of_manifest(
     payments = [document for document in result.included_documents if document["form_key"] == "g1650"]
     assert [document["checklist_item_code"] for document in payments] == ["form_i485", "form_i765", "form_i131"]
     assert all(document["label"].startswith("Form G-1650 payment") for document in payments)
-    amounts = {
-        path.name.split("-g-1650")[0][-5:]: next(
-            iter(pdf_field_values(path)[f"{BANK}.AuthorizedPaymentAmt[0]"])
-        )
-        for path in tmp_path.glob("*-g-1650.pdf")
-    }
-    assert sorted(amounts.values()) == ["1440", "260", "630"]
+    pages = PdfReader(result.output_path).pages
+    for index, amount in enumerate(("1440", "260", "630")):
+        assert amount in pages[index * payments[0]["page_count"]].extract_text()
+    # The packet holds the only copy of the bank details.
+    assert list(tmp_path.glob("*-g-1650.pdf")) == []
     manifest = result.manifest_path.read_text()
     assert SAMPLE_ACCOUNT not in manifest
     assert SAMPLE_ROUTING not in manifest

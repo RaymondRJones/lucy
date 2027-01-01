@@ -15,7 +15,7 @@ from app.content.supplemental_forms import (
 from app.models.entities import IntakeResponse, utcnow
 from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
 from app.services.i485 import build_i485_intake_projection, get_i485_state
-from app.services.intake import apply_case_projection, get_merged_case_intake, upsert_intake_step
+from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, upsert_intake_step
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
 
 FORM_STEP_PREFIX = "form_ingestion:"
@@ -660,6 +660,7 @@ def save_form_page_answers(
     if page_id not in page_ids:
         raise ValueError(f"Unknown {config['form_code']} questionnaire page")
     answers = {question_id: _normalize_form_answer(question_id, value) for question_id, value in answers.items()}
+    check_case_values(build_form_intake_projection(form_key, answers))
 
     step_key = form_step_key(form_key, page_id)
     step = session.exec(

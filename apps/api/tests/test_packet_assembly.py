@@ -535,6 +535,7 @@ def test_packet_assembly_skips_uploaded_generated_forms_when_generated_forms_are
         },
     )
 
+    monkeypatch.setattr(packet_assembly, "missing_required_count", lambda *_args: 0)
     generated_upload_codes = ["form_g1145", "form_i485", "form_i864", "form_i765", "form_i131"]
     now = datetime.now(UTC)
     for index, code in enumerate(generated_upload_codes):

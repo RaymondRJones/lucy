@@ -11,6 +11,7 @@ from sqlmodel import Session
 
 from app.content.uscis_requirements import USCIS_REQUIREMENT_BY_CHECKLIST_CODE
 from app.models.entities import CaseChecklistItem, ChecklistProgressStatus, QAIssue, UploadedDocument
+from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE
 from app.services.rules.core import RuleEngine, RuleResult
 
 REFERENCE_REVIEW_CODES = {"review_current_fees", "review_form_editions"}
@@ -29,6 +30,9 @@ class QARuleDependencies:
     intake_address_history_issues: Callable[[UUID, dict[str, Any], list[UploadedDocument]], list[QAIssue]]
     i485_ingestion_issues: Callable[[Session, UUID], list[QAIssue]]
     prescreen_critical_issues: Callable[[Session, UUID], list[QAIssue]]
+    supplemental_form_issues: Callable[
+        [Session, UUID, list[CaseChecklistItem], dict[str, list[UploadedDocument]]], list[QAIssue]
+    ]
 
 
 @dataclass
@@ -95,6 +99,9 @@ class MissingRequiredChecklistItemsRule:
                 continue
             if context.dependencies.item_is_satisfied(item, context.upload_map, context.facts):
                 continue
+            # A started form gets an issue that counts its missing answers instead.
+            if item.code in context.facts["started_form_codes"]:
+                continue
             severity = "recommended" if item.category == "marriage_evidence" else "blocking"
             issues.append(
                 context.dependencies.build_issue(
@@ -102,7 +109,11 @@ class MissingRequiredChecklistItemsRule:
                     severity,
                     f"missing_{item.code}",
                     f"Missing {item.label}",
-                    f"Upload a document for '{item.label}' so the packet is complete.",
+                    (
+                        f"Answer the required questions on the {item.label} page so Lucy can generate it."
+                        if item.code in FORM_KEY_BY_CHECKLIST_CODE
+                        else f"Upload a document for '{item.label}' so the packet is complete."
+                    ),
                     item.code,
                 )
             )
@@ -190,6 +201,18 @@ class I485IngestionFlagRule:
         return RuleResult(
             self.rule_id,
             context.dependencies.i485_ingestion_issues(context.session, context.case_id),
+        )
+
+
+class SupplementalFormRule:
+    rule_id = "qa:supplemental_forms"
+
+    def evaluate(self, context: QARuleContext) -> RuleResult[list[QAIssue]]:
+        return RuleResult(
+            self.rule_id,
+            context.dependencies.supplemental_form_issues(
+                context.session, context.case_id, context.items, context.upload_map
+            ),
         )
 
 
@@ -300,6 +323,7 @@ class QARuleEngine:
                 IntakeDocumentConsistencyRule(),
                 IntakeAddressHistoryRule(),
                 I485IngestionFlagRule(),
+                SupplementalFormRule(),
                 PrescreenCriticalFlagRule(),
                 PerUploadQualityRule(),
             ]

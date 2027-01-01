@@ -82,7 +82,7 @@ CLASSES_OF_ADMISSION = [
 UNITS = [("Apt 4B", "4B"), ("Ste 210", "210"), ("Fl 3", "3"), ("", "")]
 CARD_TYPES = [
     ("Visa", "4242424242424242"),
-    ("Mastercard", "5555444433332222"),
+    ("Mastercard", "5555555555554444"),
     ("Discover", "6011000990139424"),
 ]
 

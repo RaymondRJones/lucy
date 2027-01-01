@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any
 
 LEGAL_ENTRY_TO_ARRIVAL_TYPE = {
@@ -36,6 +37,23 @@ def value_is_answered(value: Any) -> bool:
     if isinstance(value, dict):
         return any(value_is_answered(entry) for entry in value.values())
     return True
+
+
+def decimal_number(value: Any) -> float | None:
+    """Returns a saved answer as a number, or None when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(str(value).replace("$", "").replace(",", "").strip())
+    except ValueError:
+        return None
+    return number if isfinite(number) else None
+
+
+def whole_number(value: Any) -> int | None:
+    """Returns a saved answer as a whole number, or None when it is not one."""
+    number = decimal_number(value)
+    return int(number) if number is not None and number.is_integer() else None
 
 
 def _copy_first(values: dict[str, Any], target: str, *sources: str) -> None:

@@ -15,7 +15,7 @@ from app.content.i485_questionnaire import I485_QUESTIONNAIRE, I485_QUESTIONNAIR
 from app.core.config import settings
 from app.models.entities import IntakeResponse, OCRStatus, UploadedDocument, utcnow
 from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
-from app.services.intake import apply_case_projection, get_merged_case_intake, upsert_intake_step
+from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, upsert_intake_step
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
 
 I485_STEP_PREFIX = "i485_ingestion:"
@@ -183,6 +183,7 @@ def save_i485_page_answers(
     if page_id not in page_ids:
         raise ValueError("Unknown I-485 questionnaire page")
     answers = {question_id: _normalize_i485_answer(question_id, value) for question_id, value in answers.items()}
+    check_case_values(build_i485_intake_projection(answers))
 
     step_key = i485_step_key(page_id)
     step = session.exec(

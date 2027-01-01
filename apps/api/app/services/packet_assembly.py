@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 from typing import Any
 from uuid import UUID
 
@@ -39,14 +41,17 @@ from app.core.config import settings
 from app.models.entities import CaseChecklistItem, UploadedDocument, utcnow
 from app.services.checklist import generate_checklist, get_checklist
 from app.services.cover_letter import generate_cover_letter_pdf, generate_section_index_pdf
+from app.services.evidence_images import IMAGE_TYPES, PDF_TYPE, image_to_letter_pdf
 from app.services.family_pdf import generate_g1145_pdf
 from app.services.form_ingestion import get_form_state
 from app.services.form_pdf import generate_form_pdf
+from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE, missing_required_count
 from app.services.g1450 import generate_case_g1450_packet_from_payload, payable_checklist_items
 from app.services.g1650 import generate_case_g1650_packet_from_payload
 from app.services.i485_pdf import generate_i485_pdf
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.prescreen import get_prescreen_state
+from app.services.upload_links import satisfied_checklist_codes_for_upload
 
 PACKET_OUTPUT_DIR = settings.generated_dir
 DEFAULT_PACKET_FORMS = I485_PACKET_GENERATED_FORMS
@@ -55,6 +60,9 @@ GENERIC_FORM_WARNINGS = {
     "The generated PDF is not legal advice and must be printed, reviewed, and signed in ink where required.",
 }
 PAYMENT_SOURCE_TYPE = "generated_payment_form"
+PAYMENT_DETAILS_WARNING = (
+    "This packet PDF contains full card or bank details. After you print it, delete the payment files from this computer."
+)
 COVER_LETTER_FORM_ITEMS = {
     "g1145": "E-Notification of Application/Petition Acceptance",
     "i485": "Completed and signed Form I-485",
@@ -220,7 +228,7 @@ def _skipped_entry(
     }
 
 
-def _staged_pdf_pages(path: Path) -> list[PageObject]:
+def _staged_pdf_pages(path: Path | BytesIO) -> list[PageObject]:
     reader = PdfReader(path)
     if reader.is_encrypted:
         try:
@@ -235,7 +243,7 @@ def _staged_pdf_pages(path: Path) -> list[PageObject]:
     return list(staged_writer.pages)
 
 
-def _append_pdf_pages(writer: PdfWriter, path: Path) -> int:
+def _append_pdf_pages(writer: PdfWriter, path: Path | BytesIO) -> int:
     pages = _staged_pdf_pages(path)
     for page in pages:
         writer.add_page(page)
@@ -430,6 +438,17 @@ def _safe_upload_path(upload: UploadedDocument) -> Path | None:
     return path
 
 
+def _upload_is_readable(upload: UploadedDocument) -> bool:
+    path = _safe_upload_path(upload)
+    if path is None or not path.exists() or upload.mime_type != PDF_TYPE:
+        return False
+    try:
+        _staged_pdf_pages(path)
+    except Exception:  # noqa: BLE001 - pypdf raises many types on malformed user PDFs
+        return False
+    return True
+
+
 def _has_answered_form_state(session: Session, case_id: UUID, form_key: str) -> bool:
     try:
         state = get_form_state(session, case_id, form_key)
@@ -591,7 +610,7 @@ def _append_payment_documents(
                 )
             )
             continue
-        included_documents.append(
+        entry = (
             _document_entry(
                 label=_payment_label(code, payment_form),
                 path=path,
@@ -602,6 +621,8 @@ def _append_payment_documents(
                 page_count=page_count,
             )
         )
+        # The temporary file is gone once it is merged.
+        included_documents.append({**entry, "path": None})
 
 
 def _append_payment_forms(
@@ -609,7 +630,6 @@ def _append_payment_forms(
     writer: PdfWriter,
     session: Session,
     case_id: UUID,
-    output_dir: Path,
     included_documents: list[dict[str, Any]],
     skipped_documents: list[dict[str, Any]],
     warnings: list[str],
@@ -657,44 +677,44 @@ def _append_payment_forms(
             )
         return
 
-    payment_paths: list[tuple[str, Path]] = []
-    try:
-        payment_packet = generate_payment_packet(
-            session=session,
-            case_id=case_id,
-            payload=payment_payload,
-            template_path=template_path,
-            output_dir=output_dir,
-            selected_checklist_codes=selected_codes,
-        )
-    except ValueError as exc:
-        for code in selected_codes:
-            skipped_documents.append(
-                _skipped_entry(
-                    label=_payment_label(code, payment_form),
-                    reason=str(exc),
-                    source_type=PAYMENT_SOURCE_TYPE,
-                    section="Payment",
-                    form_key=form_key,
-                    checklist_item_code=code,
-                )
+    # These hold full card or bank numbers, so the packet keeps the only copy.
+    with tempfile.TemporaryDirectory() as payment_dir:
+        try:
+            payment_packet = generate_payment_packet(
+                session=session,
+                case_id=case_id,
+                payload=payment_payload,
+                template_path=template_path,
+                output_dir=Path(payment_dir),
+                selected_checklist_codes=selected_codes,
             )
-        warnings.append(f"{payment_form} payment PDFs could not be generated for the packet.")
-        return
-    payment_paths = [
-        (result.checklist_code or "", result.output_path)
-        for result in payment_packet.generated
-        if result.checklist_code in selected_codes
-    ]
-
-    _append_payment_documents(
-        form_key=form_key,
-        included_documents=included_documents,
-        payment_form=payment_form,
-        payment_paths=payment_paths,
-        skipped_documents=skipped_documents,
-        writer=writer,
-    )
+        except ValueError as exc:
+            for code in selected_codes:
+                skipped_documents.append(
+                    _skipped_entry(
+                        label=_payment_label(code, payment_form),
+                        reason=str(exc),
+                        source_type=PAYMENT_SOURCE_TYPE,
+                        section="Payment",
+                        form_key=form_key,
+                        checklist_item_code=code,
+                    )
+                )
+            warnings.append(f"{payment_form} payment PDFs could not be generated for the packet.")
+            return
+        _append_payment_documents(
+            form_key=form_key,
+            included_documents=included_documents,
+            payment_form=payment_form,
+            payment_paths=[
+                (result.checklist_code or "", result.output_path)
+                for result in payment_packet.generated
+                if result.checklist_code in selected_codes
+            ],
+            skipped_documents=skipped_documents,
+            writer=writer,
+        )
+    warnings.append(PAYMENT_DETAILS_WARNING)
 
 
 def _upload_sort_key(upload: UploadedDocument) -> tuple[int, datetime]:
@@ -845,11 +865,11 @@ def _append_upload_document(
             )
         )
         return
-    if (upload.mime_type or "").lower() != "application/pdf":
+    if upload.mime_type not in {PDF_TYPE, *IMAGE_TYPES}:
         skipped_documents.append(
             _skipped_entry(
                 label=label,
-                reason="Only uploaded PDFs can be merged into the printable packet.",
+                reason="Only PDF, JPG, and PNG files can be added to the printable packet.",
                 source_type="upload",
                 section=section,
                 checklist_item_code=upload.checklist_item_code,
@@ -872,12 +892,16 @@ def _append_upload_document(
         )
         return
     try:
-        page_count = _append_upload_pdf_pages(writer, path, output_dir, upload.id)
+        page_count = (
+            _append_pdf_pages(writer, image_to_letter_pdf(path))
+            if upload.mime_type in IMAGE_TYPES
+            else _append_upload_pdf_pages(writer, path, output_dir, upload.id)
+        )
     except Exception as exc:  # noqa: BLE001 - reported as a skipped document; malformed uploads raise many types
         skipped_documents.append(
             _skipped_entry(
                 label=label,
-                reason=f"Could not read PDF: {exc}",
+                reason=f"Could not read file: {exc}",
                 source_type="upload",
                 section=section,
                 checklist_item_code=upload.checklist_item_code,
@@ -1118,6 +1142,7 @@ class _PacketBuilder:
     processed_upload_ids: set[UUID] = field(default_factory=set)
     uploads_by_code: dict[str, list[UploadedDocument]] = field(default_factory=dict)
     generated_form_upload_codes: set[str] = field(default_factory=set)
+    uploaded_form_codes: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         for upload in self.uploads:
@@ -1126,6 +1151,40 @@ class _PacketBuilder:
             self.generated_form_upload_codes = GENERATED_FORM_UPLOAD_CODES | (
                 I130_GENERATED_FORM_UPLOAD_CODES if self.concurrent_i130 else set()
             )
+            self._use_uploads_for_unfinished_forms()
+
+    def _use_uploads_for_unfinished_forms(self) -> None:
+        """Keeps an uploaded form when Lucy lacks the answers to generate a complete one in its place."""
+        candidates = sorted(self.generated_form_upload_codes & set(FORM_KEY_BY_CHECKLIST_CODE))
+        uploads = [
+            upload
+            for upload in self.uploads
+            if upload.checklist_item_code in candidates and _upload_is_readable(upload)
+        ]
+        for code in candidates:
+            # A combined I-130 upload can also hold the I-130A, but only counts if that upload is itself kept.
+            holders = [
+                upload
+                for upload in uploads
+                if code in satisfied_checklist_codes_for_upload(upload)
+                and (upload.checklist_item_code == code or upload.checklist_item_code in self.uploaded_form_codes)
+            ]
+            if not any(code in satisfied_checklist_codes_for_upload(upload) for upload in uploads):
+                continue
+            form_key = FORM_KEY_BY_CHECKLIST_CODE[code]
+            label = f"Form {form_key.upper().replace('I', 'I-', 1)}"
+            missing = missing_required_count(self.session, self.case_id, form_key)
+            if missing and holders:
+                self.uploaded_form_codes.add(code)
+                self.warnings.append(
+                    f"{label}: this packet uses your uploaded copy because {missing} required "
+                    f"{'answer is' if missing == 1 else 'answers are'} missing in Lucy."
+                )
+            elif not missing and self.uploads_by_code.get(code):
+                self.warnings.append(
+                    f"{label}: this packet uses the form Lucy generated from your answers and leaves out your uploaded copy."
+                )
+        self.generated_form_upload_codes -= self.uploaded_form_codes
 
     def append_upload(self, upload: UploadedDocument, section: str) -> None:
         _append_upload_document(
@@ -1148,7 +1207,7 @@ class _PacketBuilder:
                 self.append_upload(upload, section)
 
     def append_generated_form(self, form_key: str, section: str) -> None:
-        if not self.include_generated_forms:
+        if not self.include_generated_forms or f"form_{form_key}" in self.uploaded_form_codes:
             return
         _append_generated_form_document(
             writer=self.writer,
@@ -1247,7 +1306,6 @@ def _append_payment_section(
         writer=builder.writer,
         session=builder.session,
         case_id=builder.case_id,
-        output_dir=builder.output_dir,
         included_documents=builder.included_documents,
         skipped_documents=builder.skipped_documents,
         warnings=builder.warnings,
@@ -1387,7 +1445,7 @@ def _append_closing_warnings(
     if any(entry["reason"] == NO_PAYMENT_SKIP_REASON for entry in builder.skipped_documents):
         builder.warnings.append("This packet has no payment form yet. " + NO_PAYMENT_SKIP_REASON)
     if any(entry["reason"] not in DELIBERATE_SKIP_REASONS for entry in builder.skipped_documents):
-        builder.warnings.append("Some files were skipped because they were missing, non-PDF, or unreadable.")
+        builder.warnings.append("Some files were skipped because they were missing or unreadable.")
     if state_code and mailing_recommendation is None:
         builder.warnings.append("The selected location was not recognized for USCIS lockbox routing.")
     if mailing_recommendation is None:

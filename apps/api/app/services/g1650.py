@@ -15,8 +15,8 @@ from app.services.g1450 import (
     G1450PacketPlan,
     GeneratedG1450,
     generate_case_payment_packet,
+    payload_name_parts,
     set_checkbox,
-    split_name,
     use_saved_appearances,
     whole_dollar_amount,
 )
@@ -89,8 +89,10 @@ def generate_g1650_pdf_from_payload(
     # The form preprints ".00" after the amount.
     amount = whole_dollar_amount(amount_override or payload.get("authorized_amount"))
     holder_name = _clean_string(payload, "account_holder_name")
-    family_name, given_name, middle_name = split_name(_clean_string(payload, "applicant_name") or holder_name)
-    holder_family, holder_given, holder_middle = split_name(holder_name)
+    family_name, given_name, middle_name = payload_name_parts(
+        payload, "applicant_name", _clean_string(payload, "applicant_name") or holder_name
+    )
+    holder_family, holder_given, holder_middle = payload_name_parts(payload, "account_holder_name", holder_name)
     # USCIS requires the account holder's own signature, so the signature field stays blank.
     text_values = {
         f"{APPLICANT_FIELDS}.GivenName[0]": given_name,

@@ -84,6 +84,7 @@ from app.schemas.common import (
     MarriageRead,
     PacketAssemblyGenerateRequest,
     PacketAssemblyResponseRead,
+    PaymentFilesDeletedRead,
     PersonRead,
     PrescreenAnswersWrite,
     PrescreenQuestionnaireRead,
@@ -100,7 +101,9 @@ from app.schemas.common import (
 )
 from app.services import uploads as uploads_service
 from app.services.audit import log_action
-from app.services.checklist import generate_checklist, get_checklist, refresh_checklist_if_present
+from app.services.case_removal import delete_case, delete_payment_files
+from app.services.checklist import generate_checklist, get_checklist
+from app.services.evidence_images import detect_upload_type
 from app.services.filing_validation import get_filing_validation_capabilities, validate_case_filings
 from app.services.form_ingestion import (
     build_form_fill_preview,
@@ -109,7 +112,11 @@ from app.services.form_ingestion import (
     save_form_page_answers,
 )
 from app.services.form_pdf import generate_form_pdf
-from app.services.g1450 import generate_case_g1450_packet_from_payload, get_case_g1450_payment_options
+from app.services.g1450 import (
+    generate_case_g1450_packet_from_payload,
+    get_case_g1450_payment_options,
+    validate_g1450_payload,
+)
 from app.services.g1650 import generate_case_g1650_packet_from_payload, validate_g1650_payload
 from app.services.i485 import (
     build_i485_form_fill_preview,
@@ -121,6 +128,7 @@ from app.services.i485 import (
 from app.services.i485_pdf import DEFAULT_I485_TEMPLATE_PATH, generate_i485_pdf
 from app.services.intake import (
     apply_case_projection,
+    check_case_values,
     get_case_steps,
     get_merged_case_intake,
     get_missing_fields,
@@ -130,11 +138,13 @@ from app.services.intake import (
 )
 from app.services.packet_assembly import assemble_packet_pdf
 from app.services.prescreen import get_prescreen_state, save_prescreen_answers
-from app.services.qa import get_qa_results, run_qa
-from app.services.uploads import ALLOWED_UPLOAD_TYPES, create_upload_request, list_case_uploads, save_upload_binary
+from app.services.qa import get_qa_results, refresh_case_review, run_qa
+from app.services.uploads import create_upload_request, list_case_uploads, save_upload_binary
 
 router = APIRouter()
 GENERATED_PDF_DIR = settings.generated_dir.resolve()
+
+
 def _generated_pdf_download_url(case_id: UUID, path: Path) -> str:
     version = int(path.stat().st_mtime) if path.exists() else int(utcnow().timestamp())
     return f"/api/v1/cases/{case_id}/generated-pdfs/{path.name}?v={version}"
@@ -239,6 +249,20 @@ def update_case(case_id: UUID, payload: CaseUpdateRequest, session: Session = De
     return _serialize_case(session, case)
 
 
+@router.delete("/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_case(case_id: UUID, session: Session = Depends(get_session)):
+    delete_case(session, _get_case_or_404(session, case_id))
+
+
+@router.delete("/cases/{case_id}/payment-files", response_model=PaymentFilesDeletedRead)
+def remove_payment_files(case_id: UUID, session: Session = Depends(get_session)):
+    _get_case_or_404(session, case_id)
+    deleted_count = delete_payment_files(case_id)
+    log_action(session, case_id, "payment_files.deleted", {"deleted_count": deleted_count})
+    session.commit()
+    return PaymentFilesDeletedRead(deleted_count=deleted_count)
+
+
 @router.post("/cases/{case_id}/invite", response_model=InvitationRead, status_code=status.HTTP_201_CREATED)
 def invite_collaborator(
     case_id: UUID,
@@ -257,8 +281,13 @@ def invite_collaborator(
 @router.post("/cases/{case_id}/intake/step", response_model=IntakeStateRead)
 def save_intake_step(case_id: UUID, payload: IntakeStepWrite, session: Session = Depends(get_session)):
     _get_case_or_404(session, case_id)
+    try:
+        check_case_values(payload.payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     upsert_intake_step(session, case_id, payload.step_key, payload.payload)
     session.commit()
+    refresh_case_review(session, case_id)
     steps = get_case_steps(session, case_id)
     merged = get_merged_case_intake(session, case_id)
     return IntakeStateRead(
@@ -334,8 +363,11 @@ def save_case_prescreen(
     session: Session = Depends(get_session),
 ):
     _get_case_or_404(session, case_id)
-    state = save_prescreen_answers(session, case_id, payload.answers)
-    refresh_checklist_if_present(session, case_id)
+    try:
+        state = save_prescreen_answers(session, case_id, payload.answers)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    refresh_case_review(session, case_id)
     if state["evaluation"]["status"] == "blocked_needs_review":
         run_qa(session, case_id)
     log_action(session, case_id, "prescreen.saved", {"answered": len(payload.answers)})
@@ -410,21 +442,22 @@ async def upload_binary(
     upload = session.get(UploadedDocument, upload_id)
     if not upload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
-    if file.content_type not in ALLOWED_UPLOAD_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported file type. Only PDF, JPG, JPEG, and PNG are allowed.",
-        )
-
-    content = await file.read()
     max_size = settings.max_upload_size_mb * 1024 * 1024
-    if len(content) > max_size:
+    if (file.size or 0) > max_size:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"File exceeds the {settings.max_upload_size_mb} MB upload limit.",
         )
 
-    upload = save_upload_binary(session, upload, content, file.content_type, file.filename)
+    content = await file.read()
+    content_type = detect_upload_type(content)
+    if content_type is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This file is not a readable PDF, JPG, or PNG. Export it again in one of those formats.",
+        )
+
+    upload = save_upload_binary(session, upload, content, content_type, file.filename)
     return UploadedDocumentRead.model_validate(upload)
 
 
@@ -444,6 +477,8 @@ def confirm_upload(
         )
 
     upload = uploads_service.confirm_upload(session, upload, payload)
+    refresh_case_review(session, upload.case_id)
+    session.refresh(upload)
     return UploadedDocumentRead.model_validate(upload)
 
 
@@ -458,7 +493,9 @@ def delete_upload(upload_id: UUID, session: Session = Depends(get_session)):
     upload = session.get(UploadedDocument, upload_id)
     if not upload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
+    case_id = upload.case_id
     uploads_service.delete_upload(session, upload)
+    refresh_case_review(session, case_id)
 
 
 @router.post("/cases/{case_id}/qa/run", response_model=QAResultsRead)
@@ -658,7 +695,7 @@ def save_case_i485_page(
         state = save_i485_page_answers(session, case_id, payload.page_id, payload.answers, payload.manual_flags)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    refresh_checklist_if_present(session, case_id)
+    refresh_case_review(session, case_id)
     log_action(
         session,
         case_id,
@@ -685,6 +722,7 @@ def import_case_i485_from_upload(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    refresh_case_review(session, case_id)
     log_action(
         session,
         case_id,
@@ -712,6 +750,7 @@ def import_case_i485_from_case_data(
         case_id,
         overwrite=payload.overwrite,
     )
+    refresh_case_review(session, case_id)
     log_action(
         session,
         case_id,
@@ -744,9 +783,8 @@ def generate_case_i485_pdf(
         result = generate_i485_pdf(
             session=session,
             case_id=case_id,
-            template_path=Path(payload.template_path) if payload.template_path else DEFAULT_I485_TEMPLATE_PATH,
-            output_path=Path(payload.output_path) if payload.output_path else None,
-            output_dir=Path(payload.output_dir) if payload.output_dir else settings.generated_dir,
+            template_path=DEFAULT_I485_TEMPLATE_PATH,
+            output_dir=settings.generated_dir,
             allow_incomplete=payload.allow_incomplete,
         )
     except ValueError as exc:
@@ -812,7 +850,7 @@ def save_case_form_page(
         state = save_form_page_answers(session, case_id, form_key, payload.page_id, payload.answers, payload.manual_flags)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    refresh_checklist_if_present(session, case_id)
+    refresh_case_review(session, case_id)
     log_action(
         session,
         case_id,
@@ -838,6 +876,7 @@ def import_case_form_from_case_data(
         form_key,
         overwrite=payload.overwrite,
     )
+    refresh_case_review(session, case_id)
     log_action(
         session,
         case_id,
@@ -874,9 +913,7 @@ def generate_case_form_pdf(
             session=session,
             case_id=case_id,
             form_key=form_key,
-            template_path=Path(payload.template_path) if payload.template_path else None,
-            output_path=Path(payload.output_path) if payload.output_path else None,
-            output_dir=Path(payload.output_dir) if payload.output_dir else settings.generated_dir,
+            output_dir=settings.generated_dir,
             allow_incomplete=payload.allow_incomplete,
         )
     except ValueError as exc:
@@ -926,6 +963,8 @@ def generate_case_packet_pdf(
     _get_case_or_404(session, case_id)
     payload = payload or PacketAssemblyGenerateRequest()
     try:
+        if payload.g1450_payment:
+            validate_g1450_payload(payload.g1450_payment.model_dump())
         if payload.g1650_payment:
             validate_g1650_payload(payload.g1650_payment.model_dump())
         result = assemble_packet_pdf(
