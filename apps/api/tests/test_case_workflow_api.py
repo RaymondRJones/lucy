@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
+from uuid import UUID
 
 from case_helpers import make_session
 from fastapi.testclient import TestClient
@@ -350,6 +351,24 @@ def test_payment_files_are_found_after_an_interrupted_or_blocked_packet(client, 
     assert client.delete(f"{API}/cases/{case_id}/payment-files").json() == {"deleted_count": 2, "kept_files": []}
     assert not packet.exists()
     assert not single.exists()
+
+
+@pytest.mark.parametrize(("saved", "carried"), [(True, None), (False, False)])
+def test_an_answer_about_one_tax_year_is_not_a_yes_for_three(client, session, saved, carried):
+    case_id = _case(client)
+    page_id = next(
+        page["id"]
+        for page in get_supplemental_form_config("i864")["pages"]
+        if any(question["id"] == "i864_filed_three_recent_tax_returns" for question in page["questions"])
+    )
+    upsert_intake_step(
+        session, UUID(case_id), f"form_ingestion:i864:{page_id}", {"answers": {"i864_filed_recent_tax_return": saved}}
+    )
+    session.commit()
+
+    answers = client.get(f"{API}/cases/{case_id}/forms/i864/ingestion").json()["answers"]
+    assert answers.get("i864_filed_three_recent_tax_returns") is carried
+    assert "i864_filed_recent_tax_return" not in answers
 
 
 def test_routes_without_their_own_tests_answer(client):

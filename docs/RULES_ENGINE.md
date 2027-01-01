@@ -173,6 +173,9 @@ The QA pass currently flags:
 - `first_marriage_for_both` is derived only when nobody answered it: true when both spouses' counts are 1, false when either is
   above 1. One spouse's count alone never answers it for both.
 - "Entered legally" alone never picks a prescreen entry choice or an I-485 arrival type
+- Form I-864 Part 6, Item 15 asks whether the sponsor filed a return for each of the three most recent tax years (edition
+  08/24/26 of the form, read 2027-01-01). Lucy once asked only about the latest year: a No saved then still counts, and a
+  Yes is asked again.
 - Form I-864 dependents, prior sponsorships, and combined-income counts are never prefilled. Domicile is prefilled only for a
   citizen whose home address is in the United States, and "same as mailing" follows the sponsor's own two addresses.
 - A form that already has its own street for an address keeps the rest of that address as saved: blank unit,

@@ -344,8 +344,8 @@ SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
             "Enter the total of the income lines used in Part 6, not just a tax-return household total.",
             "The transcript flags a common mistake: sponsors who file jointly should not put joint income here unless the spouse or household member is actually contributing income and properly included.",
         ),
-        "i864_filed_recent_tax_return": (
-            "Answer whether the sponsor filed the most recent required federal tax return.",
+        "i864_filed_three_recent_tax_returns": (
+            "Answer yes only if the sponsor filed a federal tax return for every one of the three most recent tax years.",
             "If no, the sponsor usually needs a clear explanation and evidence of why filing was not required. Tax evidence is central to the I-864 review.",
         ),
         "i864_cash_assets": (
@@ -882,7 +882,7 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("petitioner_current_employer", "Current employer name", "text", required=False, pdf_ref="Part 6, Item 2", db_path="intake.petitioner_current_employer"),
             q("annual_income", "Sponsor current individual annual income", "number", pdf_ref="Part 6, Item 7", db_path="intake.annual_income", risk_when="zero_or_less", risk_code="i864_income_review"),
             q("i864_household_income", "Total household income", "number", pdf_ref="Part 6, Item 12"),
-            q("i864_filed_recent_tax_return", "Has the sponsor filed a Federal income tax return for the most recent tax year?", "boolean", pdf_ref="Part 6, Item 15", ideal_answer=True, risk_when=False, risk_code="i864_tax_review"),
+            q("i864_filed_three_recent_tax_returns", "Has the sponsor filed a Federal income tax return for each of the three most recent tax years?", "boolean", pdf_ref="Part 6, Item 15", ideal_answer=True, risk_when=False, risk_code="i864_tax_review"),
             q("i864_tax_year_1", "Most recent tax year", "number", pdf_ref="Part 6, Item 16.a"),
             q("i864_tax_income_1", "Total income for most recent tax year", "number", pdf_ref="Part 6, Item 16.a"),
             q("i864_tax_year_2", "Second most recent tax year", "number", required=False, pdf_ref="Part 6, Item 16.b"),

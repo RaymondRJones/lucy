@@ -182,7 +182,7 @@ def sample_i864_answers() -> dict[str, object]:
         "petitioner_current_employer": "Sample Employer",
         "annual_income": 95000,
         "i864_household_income": 95000,
-        "i864_filed_recent_tax_return": True,
+        "i864_filed_three_recent_tax_returns": True,
         "i864_tax_year_1": 2025,
         "i864_tax_income_1": 94000,
         "i864_tax_year_2": 2024,

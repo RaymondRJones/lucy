@@ -110,6 +110,9 @@ def merge_form_answers(steps: list[IntakeResponse]) -> dict[str, Any]:
                     for question_id, value in payload_answers.items()
                 }
             )
+    # Form I-864 once asked only about the latest tax year. A No there also answers all three years, but a Yes does not.
+    if answers.pop("i864_filed_recent_tax_return", None) is False:
+        answers.setdefault("i864_filed_three_recent_tax_returns", False)
     return answers
 
 

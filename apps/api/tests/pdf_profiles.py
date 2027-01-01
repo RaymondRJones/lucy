@@ -381,7 +381,7 @@ def build_profile(seed: int) -> Profile:
             "i864_household_members_combining_income_count": 0,
             "employment_status": "employed",
             "i864_household_income": annual_income,
-            "i864_filed_recent_tax_return": True,
+            "i864_filed_three_recent_tax_returns": True,
             "i864_tax_year_1": 2025,
             "i864_tax_income_1": annual_income - 1000,
             "i864_tax_year_2": 2024,

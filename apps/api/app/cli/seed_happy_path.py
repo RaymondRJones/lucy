@@ -169,7 +169,7 @@ SUPPLEMENTAL_OVERRIDES: dict[str, dict[str, Any]] = {
         "i864_household_members_combining_income_count": 0,
         "employment_status": "employed",
         "petitioner_current_occupation": "Engineer",
-        "i864_filed_recent_tax_return": True,
+        "i864_filed_three_recent_tax_returns": True,
         "i864_tax_year_1": 2025,
         "i864_tax_year_2": 2024,
         "i864_tax_year_3": 2023,

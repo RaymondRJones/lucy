@@ -368,7 +368,7 @@ CHECKBOX_FIELD_MAP: dict[str, dict[str, dict[Any, tuple[str, str]]]] = {
             "retired": ("P6_Line5_Checkbox[0]", "/Y "),
             "unemployed": ("P6_Line6_Checkbox[0]", "/ Y"),
         },
-        "i864_filed_recent_tax_return": {
+        "i864_filed_three_recent_tax_returns": {
             True: ("P6_Line18a_Checkbox[0]", "/Y"),
             False: ("P6_Line18a_Checkbox[1]", "/N"),
         },

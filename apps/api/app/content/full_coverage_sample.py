@@ -542,7 +542,7 @@ FULL_COVERAGE_SHARED_ANSWERS: dict[str, Any] = {
     "employment_status": "employed",
     "annual_income": 98400,
     "i864_household_income": 98400,
-    "i864_filed_recent_tax_return": True,
+    "i864_filed_three_recent_tax_returns": True,
     "i864_tax_year_1": 2025,
     "i864_tax_income_1": 96200,
     "i864_tax_year_2": 2024,
