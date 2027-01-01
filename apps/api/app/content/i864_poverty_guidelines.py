@@ -4,20 +4,20 @@ from __future__ import annotations
 
 from typing import Literal
 
-I864P_VERSION = "i864p-2025"
-I864P_VERIFIED_ON = "2026-04-28"
-I864P_EFFECTIVE_ON = "2025-03-01"
-I864P_LAST_REVIEWED_BY_USCIS = "2025-02-28"
+I864P_VERSION = "i864p-2026"
+I864P_VERIFIED_ON = "2026-12-31"
+I864P_EFFECTIVE_ON = "2026-03-01"
+I864P_LAST_REVIEWED_BY_USCIS = "2026-02-27"
 I864P_OFFICIAL_URL = "https://www.uscis.gov/i-864p"
 
 I864P_SOURCES = [
     {
-        "label": "USCIS Form I-864P, 2025 HHS Poverty Guidelines for Affidavit of Support",
+        "label": "USCIS Form I-864P, 2026 HHS Poverty Guidelines for Affidavit of Support",
         "url": I864P_OFFICIAL_URL,
         "verified_on": I864P_VERIFIED_ON,
         "notes": (
-            "USCIS listed the 2025 HHS Poverty Guidelines as effective beginning March 1, 2025 "
-            "and last reviewed/updated February 28, 2025 when checked."
+            "USCIS listed the 2026 HHS Poverty Guidelines as effective beginning March 1, 2026 "
+            "and last reviewed/updated February 27, 2026 when checked."
         ),
     }
 ]
@@ -87,41 +87,41 @@ I864P_GUIDELINES = {
     "contiguous": {
         "label": "48 contiguous states, DC, Puerto Rico, U.S. Virgin Islands, Guam, and CNMI",
         "thresholds": {
-            2: {"100": 21150, "125": 26437},
-            3: {"100": 26650, "125": 33312},
-            4: {"100": 32150, "125": 40187},
-            5: {"100": 37650, "125": 47062},
-            6: {"100": 43150, "125": 53937},
-            7: {"100": 48650, "125": 60812},
-            8: {"100": 54150, "125": 67687},
+            2: {"100": 21640, "125": 27050},
+            3: {"100": 27320, "125": 34150},
+            4: {"100": 33000, "125": 41250},
+            5: {"100": 38680, "125": 48350},
+            6: {"100": 44360, "125": 55450},
+            7: {"100": 50040, "125": 62550},
+            8: {"100": 55720, "125": 69650},
         },
-        "additional": {"100": 5500, "125": 6875},
+        "additional": {"100": 5680, "125": 7100},
     },
     "alaska": {
         "label": "Alaska",
         "thresholds": {
-            2: {"100": 26430, "125": 33037},
-            3: {"100": 33310, "125": 41637},
-            4: {"100": 40190, "125": 50237},
-            5: {"100": 47070, "125": 58837},
-            6: {"100": 53950, "125": 67437},
-            7: {"100": 60830, "125": 76037},
-            8: {"100": 67710, "125": 84637},
+            2: {"100": 27050, "125": 33813},
+            3: {"100": 34150, "125": 42688},
+            4: {"100": 41250, "125": 51563},
+            5: {"100": 48350, "125": 60438},
+            6: {"100": 55450, "125": 69313},
+            7: {"100": 62550, "125": 78188},
+            8: {"100": 69650, "125": 87063},
         },
-        "additional": {"100": 6880, "125": 8600},
+        "additional": {"100": 7100, "125": 8875},
     },
     "hawaii": {
         "label": "Hawaii",
         "thresholds": {
-            2: {"100": 24320, "125": 30400},
-            3: {"100": 30650, "125": 38312},
-            4: {"100": 36980, "125": 46225},
-            5: {"100": 43310, "125": 54137},
-            6: {"100": 49640, "125": 62050},
-            7: {"100": 55970, "125": 69962},
-            8: {"100": 62300, "125": 77875},
+            2: {"100": 24890, "125": 31113},
+            3: {"100": 31420, "125": 39275},
+            4: {"100": 37950, "125": 47438},
+            5: {"100": 44480, "125": 55600},
+            6: {"100": 51010, "125": 63763},
+            7: {"100": 57540, "125": 71925},
+            8: {"100": 64070, "125": 80088},
         },
-        "additional": {"100": 6330, "125": 7913},
+        "additional": {"100": 6530, "125": 8163},
     },
 }
 

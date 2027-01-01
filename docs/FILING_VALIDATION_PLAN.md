@@ -33,7 +33,7 @@ Current endpoints:
 The content endpoint lets the UI discover supported validators, default blank PDF paths, detected PDF field counts, source metadata, and roadmap status.
 It also reports blank PDF page counts and SHA-256 hashes so field maps can be tied to the exact local template that was inspected.
 
-The case endpoint validates current DB state and saved form answers without mutating `qa_issues` or readiness score. Its default scope is:
+The case endpoint validates current DB state and saved form answers without mutating `qa_issues` or readiness score. Packet QA runs the same validators and stores the findings listed in `docs/RULES_ENGINE.md`. Its default scope is:
 
 - `form_i485`
 - `form_i864`
@@ -97,7 +97,7 @@ Current checks:
 ### Form I-864
 
 The I-864 validator is currently a minimal sponsor preflight. It uses existing USCIS requirement metadata and the default blank PDF at `blank-immigration-documents/i-864.pdf`.
-It also uses the source-dated 2025 USCIS Form I-864P thresholds in `apps/api/app/content/i864_poverty_guidelines.py`.
+It also uses the source-dated 2026 USCIS Form I-864P thresholds in `apps/api/app/content/i864_poverty_guidelines.py` (verified 2026-12-31).
 
 Current checks:
 
@@ -108,7 +108,8 @@ Current checks:
 - sponsor employment status
 - household size
 - positive numeric income
-- source-dated I-864P income threshold comparison by household size and sponsor region
+- source-dated I-864P income threshold comparison by household size, sponsor region, and active duty, which also considers
+  saved assets and household-member income
 - missing most recent federal tax return upload or no-filing explanation
 - recommended current income support when the sponsor is employed but pay stubs/employment letter uploads are absent
 - current fee review confirmation
@@ -121,7 +122,7 @@ This does not yet replace a full I-864 line-by-line review.
 
 1. Add route-level tests for `POST /cases/{case_id}/filing-validation`.
 2. Add route-level tests for `GET /content/filing-validation`.
-3. Add UI wiring so the frontend can show form-level blockers separately from packet QA.
+3. Show form-level findings in the UI. Done through packet QA, which Review displays.
 4. Normalize issue codes and descriptions so they remain stable for UI filtering and audit logs.
 5. Add fixture-based tests for blank PDF field counts so form-edition drift is visible.
 
@@ -129,10 +130,11 @@ This does not yet replace a full I-864 line-by-line review.
 
 1. Create `apps/api/app/content/i864_questionnaire.py` with source-dated field metadata.
 2. Map sponsor, household, immigrant, income, asset, tax, interpreter, preparer, and signature fields.
-3. Add poverty-guideline calculations from source-dated I-864P content. Done for 2025 I-864P table.
+3. Add poverty-guideline calculations from source-dated I-864P content. Done for 2026 I-864P table.
 4. Validate sponsor household size against the case record. Partially done for minimum household size and threshold lookup.
 5. Validate required tax evidence or a no-filing explanation. Done for confirmed tax-return upload or saved explanation.
-6. Detect whether a joint sponsor or household member path is being used.
+6. Detect whether a joint sponsor or household member path is being used. Done for household members and assets. A joint
+   sponsor still cannot be recorded, so the low-income finding stays `important` instead of `blocking`.
 7. Flag missing I-864A when household-member income is used.
 8. Add PDF field mappings and template coverage checks.
 9. Add tests for income too low, missing tax return, invalid household size, and missing signature workflow.

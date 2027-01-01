@@ -135,7 +135,9 @@
 ### QA
 
 - `POST /cases/{case_id}/qa/run`
-  - run the packet completeness and cross-document consistency check
+  - run the packet completeness and cross-document consistency check, plus the filing validators for the forms on the checklist
+  - validator findings keep their `form_*` codes and carry the form's `checklist_item_code`; `docs/RULES_ENGINE.md` lists which
+    ones are included and their severity
 - `GET /cases/{case_id}/qa`
   - fetch existing issues and readiness summary, including source-backed mismatch findings
 - `GET /cases/{case_id}/readiness`
@@ -145,6 +147,7 @@
 
 - `POST /cases/{case_id}/filing-validation`
   - validate source-of-truth DB records and saved form-questionnaire answers for filing readiness
+  - does not change stored QA issues or readiness; `qa/run` applies the findings that belong in Review
   - request body is optional; by default validates `form_i485` and a sponsor preflight for `form_i864`
   - `form_i130` and `form_i130a` can be requested explicitly for partial relationship-petition and spouse-biographic validation
   - `form_i765` can be requested explicitly for partial adjustment-pending `(c)(9)` employment authorization validation

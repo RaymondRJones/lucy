@@ -16,9 +16,9 @@ from app.services.filing_validators.shared import (
     append_prescreen_critical_issues,
     append_state_country_mismatch_issues,
     build_issue,
+    facts_match,
     form_result,
     inspect_template_fields,
-    normalize_scalar,
     parse_iso_date,
     subtract_years,
     template_unavailable_issue,
@@ -177,11 +177,14 @@ def _check_i485_answers_match_intake(
         if not isinstance(db_path, str) or not db_path.startswith("intake."):
             continue
         intake_key = db_path.removeprefix("intake.")
+        # Item 57 can count fewer people than the Form I-864 household size saved under the same key.
+        if intake_key == "household_size":
+            continue
         answer_value = answers.get(question["id"])
         intake_value = merged.get(intake_key)
         if not value_is_answered(answer_value) or not value_is_answered(intake_value):
             continue
-        if normalize_scalar(answer_value) == normalize_scalar(intake_value):
+        if facts_match(intake_key, answer_value, intake_value):
             continue
         issues.append(
             build_issue(
