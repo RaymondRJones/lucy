@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID
 
 from sqlmodel import Session, select
@@ -14,6 +14,7 @@ from app.content.supplemental_forms import (
 )
 from app.models.entities import IntakeResponse, utcnow
 from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
+from app.services.i131 import OTHER_NAME_BIRTH_DATES_ID, other_name_birth_date_message, unanswered_follow_ups
 from app.services.i485 import build_i485_intake_projection, get_i485_state
 from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, upsert_intake_step
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
@@ -29,6 +30,7 @@ BLOCKING_RISK_CODES = {
 
 OUTSIDE_NICHE_RISK_CODES = {
     "i131_not_i485_advance_parole",
+    "i131_refugee_status",
     "i765_non_c9_category",
     "i765_non_initial_request",
     "i864_joint_or_substitute_sponsor",
@@ -588,6 +590,33 @@ def _risk_matches(value: Any, risk_when: Any) -> bool:
     return value == risk_when
 
 
+def _i131_blank_box_flag(question: dict[str, Any], description: str) -> dict[str, Any]:
+    return {
+        "code": "i131_box_left_blank",
+        "severity": "important",
+        "category": "incomplete",
+        "question_id": question["id"],
+        "title": "A box on the form is still blank",
+        "description": description,
+        "pdf_ref": question["pdf_ref"],
+    }
+
+
+def _i131_blank_box_flags(answers: dict[str, Any]) -> Callable[[dict[str, Any], Any], list[dict[str, Any]]]:
+    birth_date_message = other_name_birth_date_message(answers)
+    unanswered = set(unanswered_follow_ups(answers))
+
+    def flags(question: dict[str, Any], value: Any) -> list[dict[str, Any]]:
+        found = _supplemental_format_flags(question, value)
+        if question["id"] == OTHER_NAME_BIRTH_DATES_ID and birth_date_message:
+            found.append(_i131_blank_box_flag(question, birth_date_message))
+        elif question["id"] in unanswered:
+            found.append(_i131_blank_box_flag(question, f"Form I-131 needs an answer to '{question['label']}'."))
+        return found
+
+    return flags
+
+
 def _supplemental_format_flags(question: dict[str, Any], value: Any) -> list[dict[str, Any]]:
     if question["id"] != "i131_expected_trip_length":
         return []
@@ -624,7 +653,10 @@ def evaluate_form_answers(form_key: str, answers: dict[str, Any]) -> dict[str, A
             f"The answer to '{question['label']}' may be outside the expected first-marriage, "
             "U.S.-citizen-spouse concurrent filing profile."
         ),
-        extra_question_flags=_supplemental_format_flags,
+        # An untouched form is only missing answers, so blank boxes are flagged once it has some.
+        extra_question_flags=_i131_blank_box_flags(answers)
+        if normalized_form_key == "i131" and value_is_answered(answers)
+        else _supplemental_format_flags,
     )
     return QuestionnaireRuleEngine().evaluate(answers, evaluation_config)
 

@@ -37,6 +37,8 @@ EXCLUSIVE_BRANCHES_LEFT_BLANK: dict[str, set[str]] = {
         # Advance parole skips Part 4, Item 7.
         "i131_processing_city",
         "i131_processing_country",
+        # The persona was not paroled, so has no USPID.
+        "beneficiary_uspid",
     },
     "i864": set(),
 }
@@ -175,6 +177,20 @@ def test_i131_advance_parole_leaves_reentry_permit_delivery_blank(packet) -> Non
 
     assert not {name for name in values if "P4_Line7" in name}
     assert values["Part2_Line4_AptSteFlrNumber[0]"] == "1208"
+
+
+def test_i131_fills_the_boxes_added_for_edition_04_22_26(packet) -> None:
+    values = packet["i131"]["values"]
+
+    assert values["P1_Line13_YesNo[1]"] == "/N"
+    assert "P1_Line13_YesNo[0]" not in values
+    assert [values[f"Part2_Line2_DateOfBirth{row}[0]"] for row in (1, 2, 3)] == ["07/19/1990", "07/09/1990", "07/19/1990"]
+    assert values["Part2_Line4_Country[0]"] == "United States"
+    # The I-485 lists two races and the I-131 question takes one.
+    assert values["P3_Line2_Race_White[0]"] == "/W"
+    assert values["P3_Line2_Race_American[0]"] == "/I"
+    assert values["form1[0].P13[0].Part2_Line1_FamilyName[0]"] == "Restrepo"
+    assert not [warning for warning in packet["i131"]["warnings"] if "blank" in warning or "date of birth" in warning]
 
 
 def test_payment_forms_generate(packet) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import textwrap
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +25,12 @@ from app.services.form_ingestion import (
     normalize_form_key,
     proposals_for_blank_answers,
 )
+from app.services.i131 import (
+    OTHER_NAME_BIRTH_DATES_ID,
+    blank_box_warnings,
+    other_name_birth_dates,
+    other_name_lines,
+)
 from app.services.pdf_fields import (
     OVERLONG_WARNING,
     US_STATE_CODES,
@@ -40,11 +47,10 @@ from app.services.pdf_fields import (
 )
 
 DEFAULT_FORM_OUTPUT_DIR = settings.generated_dir
-# Edition 04/22/26 added this box to Part 2, Item 2. Lucy does not collect it, and copying the current date could be wrong.
-I131_OTHER_NAME_BIRTH_DATE_WARNING = (
-    "Form I-131 Part 2, Item 2 asks for the date of birth used with each other name. Lucy leaves it blank, so write it in "
-    "before signing."
-)
+# Part 7, Items 2-3 are multi-line boxes. Saved appearances do not wrap, so line breaks must be in the value.
+I131_TRAVEL_TEXT_FIELDS = {"i131_travel_purpose": "P7_Line2_Purpose[0]", "i131_countries_to_visit": "P7_Line3_ListCountries[0]"}
+I131_TRAVEL_TEXT_WIDTH = 85
+I131_TRAVEL_TEXT_LINES = 4
 
 DATE_QUESTION_IDS = {
     "beneficiary_date_of_birth",
@@ -254,9 +260,9 @@ TEXT_FIELD_MAP: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "i131": {
         "i131_i485_receipt_number": ("form1[0].P1[0].P1_Line5A[0]",),
-        "beneficiary_last_name": ("form1[0].P4[0].Part2_Line1_FamilyName[0]",),
-        "beneficiary_first_name": ("form1[0].P4[0].Part2_Line1_GivenName[0]",),
-        "beneficiary_middle_name": ("form1[0].P4[0].Part2_Line1_MiddleName[0]",),
+        "beneficiary_last_name": ("form1[0].P4[0].Part2_Line1_FamilyName[0]", "form1[0].P13[0].Part2_Line1_FamilyName[0]"),
+        "beneficiary_first_name": ("form1[0].P4[0].Part2_Line1_GivenName[0]", "form1[0].P13[0].Part2_Line1_GivenName[0]"),
+        "beneficiary_middle_name": ("form1[0].P4[0].Part2_Line1_MiddleName[0]", "form1[0].P13[0].Part2_Line1_MiddleName[0]"),
         "beneficiary_mailing_in_care_of": ("Part2_Line3_InCareofName[0]",),
         "beneficiary_mailing_address_line1": ("Part2_Line3_StreetNumberName[0]",),
         "beneficiary_mailing_city": ("Part2_Line3_CityTown[0]",),
@@ -269,6 +275,7 @@ TEXT_FIELD_MAP: dict[str, dict[str, tuple[str, ...]]] = {
         "beneficiary_physical_city": ("Part2_Line4_CityTown[0]",),
         "beneficiary_physical_state": ("Part2_Line4_State[0]",),
         "beneficiary_physical_zip": ("Part2_Line4_ZipCode[0]",),
+        "beneficiary_physical_country": ("Part2_Line4_Country[0]",),
         "beneficiary_a_number": ("Part2_Line5_AlienNumber[0]",),
         "beneficiary_country_of_birth": ("Part2_Line6_CountryOfBirth[0]",),
         "beneficiary_country_of_citizenship": ("Part2_Line7_CountryOfCitizenshiporNationality[0]",),
@@ -278,6 +285,8 @@ TEXT_FIELD_MAP: dict[str, dict[str, tuple[str, ...]]] = {
         "beneficiary_class_of_admission": ("Part2_Line12_ClassofAdmission[0]",),
         "beneficiary_i94_number": ("Part2_Line13_I94RecordNo[0]",),
         "beneficiary_i94_expiration": ("Part2_Line14_I94ExpDate[0]",),
+        # The template spells this field "Par2".
+        "beneficiary_uspid": ("Par2_Line15_eMedicalParoleeID[0]",),
         "beneficiary_height_feet": ("P3_Line3_HeightFeet[0]",),
         "beneficiary_height_inches": ("P3_Line3_HeightInches[0]",),
         "beneficiary_weight_pounds": (
@@ -372,6 +381,10 @@ CHECKBOX_FIELD_MAP: dict[str, dict[str, dict[Any, tuple[str, str]]]] = {
         "i131_application_type": {
             "advanced_parole_i485_pending": ("form1[0].P1[0].CB_AppType[4]", "/5"),
         },
+        "i131_refugee_status": {
+            True: ("P1_Line13_YesNo[0]", "/Y"),
+            False: ("P1_Line13_YesNo[1]", "/N"),
+        },
         "beneficiary_sex": {
             "female": ("Part2_Line8_Gender[0]", "/F"),
             "male": ("Part2_Line8_Gender[1]", "/M"),
@@ -437,6 +450,8 @@ CHECKBOX_FIELD_MAP: dict[str, dict[str, dict[Any, tuple[str, str]]]] = {
 }
 
 I130A_FOREIGN_EMPLOYER_KEY = "beneficiary_foreign_employer_or_school"
+# The I-485's race selections. The I-131 question takes one, but Part 3, Item 2 says to select all that apply.
+I131_ALL_RACES_KEY = "beneficiary_race"
 
 # Part 4, Item 7.b applies only when a travel document is collected overseas.
 I131_OVERSEAS_PROCESSING_QUESTIONS = {"i131_processing_city", "i131_processing_country"}
@@ -510,10 +525,12 @@ class OtherNameMapping:
     rows: tuple[tuple[str, str, str], ...]
     # Character limits for family, given and middle name, from the box widths on the template.
     limits: tuple[int, int, int]
-    continuation_slot: tuple[str, str, str, str]
+    continuation_slots: tuple[tuple[str, str, str, str], ...]
     page_number: str
     wrap_width: int
     max_lines: int
+    # One birth date box per row, on forms that ask for it.
+    birth_date_fields: tuple[str, ...] = ()
 
 
 OTHER_NAME_MAPPINGS = {
@@ -524,7 +541,9 @@ OTHER_NAME_MAPPINGS = {
             ("Line3a_FamilyName[0]", "Line3b_GivenName[0]", "Line3c_MiddleName[0]"),
         ),
         limits=(28, 28, 28),
-        continuation_slot=("Pt6Line4a_PageNumber[0]", "Pt6Line4b_PartNumber[0]", "Pt6Line4c_ItemNumber[0]", "Pt6Line4d_AdditionalInfo[0]"),
+        continuation_slots=(
+            ("Pt6Line4a_PageNumber[0]", "Pt6Line4b_PartNumber[0]", "Pt6Line4c_ItemNumber[0]", "Pt6Line4d_AdditionalInfo[0]"),
+        ),
         page_number="1",
         wrap_width=38,
         max_lines=14,
@@ -535,10 +554,20 @@ OTHER_NAME_MAPPINGS = {
             for row in (1, 2, 3)
         ),
         limits=(34, 26, 21),
-        continuation_slot=("Part12_Line3_PageNumber[0]", "Part12_Line3_PartNumber[0]", "Part12_Line3_ItemNumber[0]", "Part12_Line3_AdditionalInfo[0]"),
+        # Part 12, Items 6-7 stay free for anything the applicant adds by hand.
+        continuation_slots=tuple(
+            (
+                f"Part12_Line{item}_PageNumber[0]",
+                f"Part12_Line{item}_PartNumber[0]",
+                f"Part12_Line{item}_ItemNumber[0]",
+                f"Part12_Line{item}_AdditionalInfo[0]",
+            )
+            for item in (3, 4, 5)
+        ),
         page_number="5",
         wrap_width=85,
-        max_lines=4,
+        max_lines=3,
+        birth_date_fields=tuple(f"Part2_Line2_DateOfBirth{row}[0]" for row in (1, 2, 3)),
     ),
 }
 
@@ -552,25 +581,28 @@ def _parse_other_name(line: str) -> tuple[str, str, str] | None:
     return family.strip(), given, middle.strip()
 
 
-def _add_other_name_fields(*, mapping: OtherNameMapping, value: Any, text_values: dict[str, str]) -> list[str]:
-    if not isinstance(value, str):
-        return []
-    rows: list[tuple[str, str, str]] = []
+def _add_other_name_fields(
+    *, mapping: OtherNameMapping, value: Any, birth_dates: Any, text_values: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """Fills the name rows and returns the PDF fields holding names and those holding birth dates."""
+    names = other_name_lines(value)
+    dates = other_name_birth_dates(names, birth_dates) if mapping.birth_date_fields else [""] * len(names)
+    rows: list[tuple[tuple[str, str, str], str]] = []
     continuation: list[str] = []
-    for line in (line.strip() for line in value.replace(";", "\n").splitlines()):
-        if not line:
-            continue
+    continued_dates = False
+    for line, birth_date in zip(names, dates, strict=True):
         name = _parse_other_name(line)
         fits = name and len(rows) < len(mapping.rows) and all(
             len(part) <= limit for part, limit in zip(name, mapping.limits, strict=True)
         )
         if fits:
-            rows.append(name)
+            rows.append((name, birth_date))
         else:
-            continuation.append(line)
+            continuation.append(f"{line} (date of birth {birth_date})" if birth_date else line)
+            continued_dates = continued_dates or bool(birth_date)
     continuation_fields = fill_continuation_slots(
         text_values=text_values,
-        slots=(mapping.continuation_slot,),
+        slots=mapping.continuation_slots,
         page_number=mapping.page_number,
         part_number="2",
         item_number="2",
@@ -580,14 +612,37 @@ def _add_other_name_fields(*, mapping: OtherNameMapping, value: Any, text_values
     )
     # Left unmapped when it does not fit, so the review screen reports the names that did not make it onto the form.
     if continuation_fields is None:
-        return []
+        return [], []
     fields = list(continuation_fields)
-    for name, row in zip(rows, mapping.rows, strict=False):
+    birth_date_fields = continuation_fields[3::4] if continued_dates else []
+    for field_name, (_, birth_date) in zip(mapping.birth_date_fields, rows, strict=False):
+        if birth_date:
+            text_values[field_name] = birth_date
+            birth_date_fields.append(field_name)
+    for (name, _), row in zip(rows, mapping.rows, strict=False):
         for part, field_name in zip(name, row, strict=True):
             if part:
                 text_values[field_name] = part
                 fields.append(field_name)
-    return fields
+    return fields, birth_date_fields
+
+
+def _wrap_i131_travel_text(text_values: dict[str, str]) -> None:
+    for field_name in I131_TRAVEL_TEXT_FIELDS.values():
+        if field_name in text_values:
+            text_values[field_name] = "\n".join(
+                wrapped
+                for line in text_values[field_name].splitlines()
+                for wrapped in textwrap.wrap(line, width=I131_TRAVEL_TEXT_WIDTH)
+            )
+
+
+def _i131_overlong_travel_fields(text_values: dict[str, str]) -> list[str]:
+    return [
+        field_name
+        for field_name in I131_TRAVEL_TEXT_FIELDS.values()
+        if len(text_values.get(field_name, "").splitlines()) > I131_TRAVEL_TEXT_LINES
+    ]
 
 
 @dataclass(frozen=True)
@@ -900,18 +955,33 @@ def build_form_pdf_field_payload(
     )
 
     if normalized_form_key in OTHER_NAME_MAPPINGS:
-        other_name_fields = _add_other_name_fields(
-            mapping=OTHER_NAME_MAPPINGS[normalized_form_key], value=answers.get("beneficiary_other_names"), text_values=text_values
+        name_fields, birth_date_fields = _add_other_name_fields(
+            mapping=OTHER_NAME_MAPPINGS[normalized_form_key],
+            value=answers.get("beneficiary_other_names"),
+            birth_dates=answers.get(OTHER_NAME_BIRTH_DATES_ID),
+            text_values=text_values,
         )
-        if other_name_fields:
-            mapped_question_ids.add("beneficiary_other_names")
+        for question_id, pdf_fields in (
+            ("beneficiary_other_names", name_fields),
+            (OTHER_NAME_BIRTH_DATES_ID, birth_date_fields),
+        ):
+            if not pdf_fields:
+                continue
+            mapped_question_ids.add(question_id)
             mapped_questions.append(
                 {
-                    "question_id": "beneficiary_other_names",
-                    "label": question_by_id.get("beneficiary_other_names", {}).get("label", "beneficiary_other_names"),
-                    "pdf_fields": other_name_fields,
+                    "question_id": question_id,
+                    "label": question_by_id.get(question_id, {}).get("label", question_id),
+                    "pdf_fields": pdf_fields,
                 }
             )
+
+    if normalized_form_key == "i131":
+        _wrap_i131_travel_text(text_values)
+        if value_is_answered(answers.get(I131_ALL_RACES_KEY)):
+            race_boxes = CHECKBOX_FIELD_MAP["i131"]["beneficiary_race_primary"]
+            checkbox_values.update(race_boxes[race] for race in answers[I131_ALL_RACES_KEY] if race in race_boxes)
+            mapped_question_ids.add(I131_ALL_RACES_KEY)
 
     if normalized_form_key == "i864":
         for field_name, value in I864_HOUSEHOLD_DEFAULT_TEXT_VALUES.items():
@@ -1007,11 +1077,15 @@ def generate_form_pdf_from_answers(
         warnings.append("Some answered questionnaire fields do not yet have explicit PDF field mappings.")
     if payload.missing_template_fields:
         warnings.append("Some mapped PDF fields were not present in the selected template.")
-    if normalized_form_key == "i131" and value_is_answered(answers.get("beneficiary_other_names")):
-        warnings.append(I131_OTHER_NAME_BIRTH_DATE_WARNING)
+    if normalized_form_key == "i131":
+        warnings.extend(
+            blank_box_warnings(answers, {question["id"]: question for question in all_supplemental_form_questions("i131")})
+        )
     warnings.extend(field_length_warning(reader, payload.text_values))
     warnings.extend(unprintable_character_warning(writer))
     overflowing = overlong_field_names(reader, payload.text_values)
+    if normalized_form_key == "i131":
+        overflowing += _i131_overlong_travel_fields(payload.text_values)
     if overflowing:
         warnings.append(OVERLONG_WARNING + ", ".join(overflowing))
 
@@ -1058,6 +1132,11 @@ def generate_form_pdf(
     # I-130A Part 3 has no question of its own: it repeats the I-485's foreign employer or school.
     if normalize_form_key(form_key) == "i130a" and value_is_answered(case_intake.get(I130A_FOREIGN_EMPLOYER_KEY)):
         answers[I130A_FOREIGN_EMPLOYER_KEY] = case_intake[I130A_FOREIGN_EMPLOYER_KEY]
+    if normalize_form_key(form_key) == "i131":
+        races = case_intake.get(I131_ALL_RACES_KEY)
+        # A different race answered on the I-131 wins over the I-485's list.
+        if isinstance(races, list) and answers.get("beneficiary_race_primary") in races:
+            answers[I131_ALL_RACES_KEY] = races
     return generate_form_pdf_from_answers(
         case_id=case_id,
         form_key=form_key,

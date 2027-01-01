@@ -540,6 +540,7 @@ FULL_COVERAGE_SHARED_ANSWERS: dict[str, Any] = {
     "beneficiary_physical_city": BENEFICIARY_CURRENT_ADDRESS["city"],
     "beneficiary_physical_state": BENEFICIARY_CURRENT_ADDRESS["state"],
     "beneficiary_physical_zip": BENEFICIARY_CURRENT_ADDRESS["zip"],
+    "beneficiary_physical_country": "United States",
     "i765_physical_same_as_mailing": False,
     "i765_previously_filed": False,
     "i765_eligibility_category": "c9_pending_i485",
@@ -547,6 +548,8 @@ FULL_COVERAGE_SHARED_ANSWERS: dict[str, Any] = {
     # I-131
     "i131_application_type": "advanced_parole_i485_pending",
     "i131_i485_receipt_number": "IOE0912345679",
+    "i131_refugee_status": False,
+    "i131_other_names_birth_dates": "1990-07-19\n1990-07-09\n1990-07-19",
     "i131_physical_same_as_mailing": False,
     "i131_removal_proceedings": False,
     "i131_prior_reentry_refugee_document": False,

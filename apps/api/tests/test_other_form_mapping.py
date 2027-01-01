@@ -20,9 +20,8 @@ from app.services.family_pdf import (
     build_i130a_pdf_field_payload,
     generate_i130_pdf,
 )
-from app.services.form_ingestion import build_form_answer_proposals_from_case_data
+from app.services.form_ingestion import build_form_answer_proposals_from_case_data, evaluate_form_answers
 from app.services.form_pdf import (
-    I131_OTHER_NAME_BIRTH_DATE_WARNING,
     NON_PDF_CONTROL_QUESTIONS,
     OTHER_NAME_MAPPINGS,
     build_form_pdf_field_payload,
@@ -52,19 +51,139 @@ def test_other_names_reach_the_supplemental_forms(form_key: str, template: str, 
 
     assert [payload.text_values[field] for field in first_row] == ["Rivera", "Ana", "Maria"]
     # Without a comma the family name cannot be told apart, so it goes to additional information as written.
-    assert "Ana Lopez" in payload.text_values[OTHER_NAME_MAPPINGS[form_key].continuation_slot[3]]
+    assert "Ana Lopez" in payload.text_values[OTHER_NAME_MAPPINGS[form_key].continuation_slots[0][3]]
     assert payload.missing_template_fields == []
     assert payload.unmapped_answered_questions == []
 
 
-def test_i131_says_birth_dates_for_other_names_are_left_blank(tmp_path: Path) -> None:
-    def warnings_for(answers: dict) -> list[str]:
-        return generate_form_pdf_from_answers(
+def _i131_warnings(answers: dict, tmp_path: Path) -> str:
+    return "\n".join(
+        generate_form_pdf_from_answers(
             case_id=uuid4(), form_key="i131", answers=answers, output_path=tmp_path / "i131.pdf"
         ).warnings
+    )
 
-    assert I131_OTHER_NAME_BIRTH_DATE_WARNING in warnings_for({"beneficiary_other_names": "Rivera, Ana"})
-    assert I131_OTHER_NAME_BIRTH_DATE_WARNING not in warnings_for({"beneficiary_last_name": "Rivera"})
+
+@pytest.mark.parametrize(
+    ("dates", "expected_rows", "names_without_date"),
+    [
+        # The same date as the applicant's current one prints like any other.
+        ("1990-07-19\n07/09/1990", ["07/19/1990", "07/09/1990"], []),
+        ("1990-07-19", ["07/19/1990", None], ["Lopez, Ana"]),
+        ("unknown\n07/09/1990", [None, "07/09/1990"], ["Rivera, Ana"]),
+        ("\n07/09/1990", [None, "07/09/1990"], ["Rivera, Ana"]),
+        ("19/07/1990\n01/01/2999", [None, None], ["Rivera, Ana", "Lopez, Ana"]),
+        # With an extra date there is no telling which name each belongs to.
+        ("07/19/1990\n07/09/1990\n07/08/1990", [None, None], ["Rivera, Ana", "Lopez, Ana"]),
+        ("", [None, None], ["Rivera, Ana", "Lopez, Ana"]),
+    ],
+)
+def test_i131_other_name_birth_dates(
+    dates: str, expected_rows: list[str | None], names_without_date: list[str], tmp_path: Path
+) -> None:
+    answers = {
+        "beneficiary_date_of_birth": "1990-07-19",
+        "beneficiary_other_names": "Rivera, Ana\n\nLopez, Ana",
+        "i131_other_names_birth_dates": dates,
+    }
+    payload = build_form_pdf_field_payload("i131", answers, _available("i-131"))
+    flags = [flag for flag in evaluate_form_answers("i131", answers)["flags"] if flag["question_id"] == "i131_other_names_birth_dates"]
+    warnings = _i131_warnings(answers, tmp_path)
+
+    assert [payload.text_values.get(f"Part2_Line2_DateOfBirth{row}[0]") for row in (1, 2)] == expected_rows
+    assert payload.missing_template_fields == []
+    if names_without_date:
+        assert f"No usable date was given for: {'; '.join(names_without_date)}." in warnings
+        assert [flag["severity"] for flag in flags] == ["important"]
+    else:
+        assert "No usable date" not in warnings
+        assert flags == []
+
+
+def test_i131_names_past_the_rows_keep_their_birth_dates_in_part_12() -> None:
+    answers = {
+        "beneficiary_other_names": "Rivera, Ana\nAna Lopez\nGil, Ana\nSoto, Ana\nMora, Ana",
+        "i131_other_names_birth_dates": "01/01/1990\n01/02/1990\n01/03/1990\n01/04/1990\n01/05/1990",
+    }
+    payload = build_form_pdf_field_payload("i131", answers, _available("i-131"))
+    rows = [
+        (payload.text_values[f"Part2_Line2_FamilyName{row}[0]"], payload.text_values[f"Part2_Line2_DateOfBirth{row}[0]"])
+        for row in (1, 2, 3)
+    ]
+    part_12 = payload.text_values["Part12_Line3_AdditionalInfo[0]"].replace("\n", " ")
+
+    assert rows == [("Rivera", "01/01/1990"), ("Gil", "01/03/1990"), ("Soto", "01/04/1990")]
+    assert part_12 == "Ana Lopez (date of birth 01/02/1990); Mora, Ana (date of birth 01/05/1990)"
+    assert payload.unmapped_answered_questions == []
+
+
+def test_i131_refugee_question_is_required_and_a_yes_is_outside_the_standard_case() -> None:
+    questions = {question["id"]: question for question in all_supplemental_form_questions("i131")}
+    assert questions["i131_refugee_status"]["required"] is True
+
+    for answer, box in ((True, {"P1_Line13_YesNo[0]": "/Y"}), (False, {"P1_Line13_YesNo[1]": "/N"})):
+        answers = {"i131_refugee_status": answer}
+        flags = {(flag["code"], flag["category"]) for flag in evaluate_form_answers("i131", answers)["flags"]}
+        assert build_form_pdf_field_payload("i131", answers, _available("i-131")).checkbox_values == box
+        assert (("i131_refugee_status", "outside_niche") in flags) is answer
+
+    # Left unanswered, neither box is ticked, and case facts never propose an answer.
+    assert "P1_Line13" not in str(build_form_pdf_field_payload("i131", {}).checkbox_values)
+    proposals = build_form_answer_proposals_from_case_data("i131", {"wants_i131": True, "i485_family_category": "spouse_us_citizen"})
+    assert "i131_refugee_status" not in {proposal["question_id"] for proposal in proposals}
+
+
+@pytest.mark.parametrize(
+    ("answers", "warning"),
+    [
+        ({"i131_physical_same_as_mailing": False}, "Physical country, if different (Part 2, Item 4)"),
+        ({"i131_prior_advance_parole": True}, "Date issued for the last advance parole document (Part 4, Item 3.b)"),
+        ({"i131_prior_reentry_refugee_document": True}, "(Part 4, Item 2.c)"),
+        ({"beneficiary_last_name": "Rivera"}, "Height in feet (Part 3, Item 3)"),
+        ({"beneficiary_last_name": "Rivera"}, "write N/A if the applicant has no Social Security number"),
+        ({"beneficiary_last_name": "Rivera"}, "write D/S in the box"),
+        ({"i131_replacement_request": True}, "Part 4, Items 5-6.b"),
+        ({"interpreter_used": True}, "Part 10 must be completed"),
+        ({"preparer_used": True}, "Part 11 must be completed"),
+        ({"additional_information_needed": True}, "Write it in Part 12"),
+    ],
+)
+def test_i131_boxes_left_blank_are_warned_about(answers: dict, warning: str, tmp_path: Path) -> None:
+    assert warning in _i131_warnings(answers, tmp_path)
+
+
+def test_i131_long_lists_of_names_use_more_of_part_12() -> None:
+    names = [f"Ana Maria Number{index}" for index in range(10)]
+    answers = {
+        "beneficiary_other_names": "\n".join(names),
+        "i131_other_names_birth_dates": "\n".join(["07/19/1990"] * len(names)),
+    }
+    payload = build_form_pdf_field_payload("i131", answers, _available("i-131"))
+    boxes = [payload.text_values.get(f"Part12_Line{item}_AdditionalInfo[0]", "") for item in (3, 4, 5)]
+
+    # Each box prints three lines, and a fourth would be cut off.
+    assert all(len(box.splitlines()) <= 3 for box in boxes)
+    assert " ".join(boxes).replace("\n", " ").count("(date of birth 07/19/1990)") == len(names)
+    assert payload.unmapped_answered_questions == []
+
+
+def test_i131_ticks_every_race_listed_on_the_i485() -> None:
+    payload = build_form_pdf_field_payload(
+        "i131", {"beneficiary_race_primary": "white", "beneficiary_race": ["white", "asian"]}, _available("i-131")
+    )
+
+    assert payload.checkbox_values == {"P3_Line2_Race_White[0]": "/W", "P3_Line2_Race_Asian[0]": "/A"}
+    assert payload.unmapped_answered_questions == []
+
+
+def test_i131_long_travel_answers_wrap_and_warn_when_they_do_not_fit(tmp_path: Path) -> None:
+    purpose = "Visit my parents and attend my sister's wedding, then return to my home and spouse in the United States. "
+    fits = build_form_pdf_field_payload("i131", {"i131_travel_purpose": purpose * 3}, _available("i-131"))
+    lines = fits.text_values["P7_Line2_Purpose[0]"].splitlines()
+
+    assert len(lines) > 1 and max(len(line) for line in lines) <= 85
+    assert "P7_Line2_Purpose" not in _i131_warnings({"i131_travel_purpose": purpose * 3}, tmp_path)
+    assert "P7_Line2_Purpose[0]" in _i131_warnings({"i131_travel_purpose": purpose * 8}, tmp_path)
 
 
 def test_other_names_that_do_not_fit_are_reported() -> None:
