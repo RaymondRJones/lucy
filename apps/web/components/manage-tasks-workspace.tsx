@@ -26,6 +26,9 @@ const FORM_FILTERS = [
   { code: "form_g1145", label: "G-1145" },
 ];
 
+// Left out when the packet does not include them. Anything else they ask for is also listed under I-485.
+const OPTIONAL_FORM_CODES = new Set(["form_i765", "form_i131"]);
+
 const DONE_STATUSES = new Set<ChecklistWorkflowStatus>(["uploaded", "almost_done", "approved", "complete"]);
 
 function classNames(...values: Array<string | false | null | undefined>) {
@@ -103,6 +106,7 @@ export function ManageTasksWorkspace() {
   const formPlans = useMemo(() => {
     return (requirements?.forms ?? [])
       .filter((form) => FORM_FILTERS.some((filter) => filter.code === form.code))
+      .filter((form) => !(OPTIONAL_FORM_CODES.has(form.code) && checklistByCode[form.code]?.applicability === "not_applicable"))
       .map((form) => {
         const tasks = form.initial_evidence
           .map((entry) => ({
@@ -216,7 +220,7 @@ export function ManageTasksWorkspace() {
               />
             </div>
             <div role="tablist" aria-label="Forms" aria-orientation="vertical" className="grid grid-cols-2 gap-1 sm:grid-cols-3 lg:flex lg:flex-col">
-              {FORM_FILTERS.map((form) => {
+              {FORM_FILTERS.filter((form) => formPlans.some((plan) => plan.code === form.code)).map((form) => {
                 const plan = formPlans.find((entry) => entry.code === form.code);
                 const isSelected = selectedForm === form.code;
                 const complete = plan ? plan.requiredCount > 0 && plan.doneRequired === plan.requiredCount : false;

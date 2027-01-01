@@ -123,7 +123,7 @@
 - `POST /cases/{case_id}/uploads/request`
   - create upload metadata and return a local upload URL
 - `POST /uploads/{upload_id}/binary`
-  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file
+  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400 and deletes the upload request. The local MVP default limit is `100 MB` per file
 - `POST /uploads/{upload_id}/confirm`
   - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files
   - confirming or deleting an upload refreshes an existing checklist and review

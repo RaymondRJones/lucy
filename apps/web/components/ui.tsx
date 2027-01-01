@@ -173,7 +173,7 @@ export function Notice({
   );
 }
 
-const ERROR_PATTERN = /(could not|failed|error|unable|not found|invalid|refused)/i;
+const ERROR_PATTERN = /(could not|failed|error|unable|not found|invalid|refused|not a readable|larger than|exceeds)/i;
 const WARNING_PATTERN = /(skipped|no payment|not added|need attention)/i;
 const UNREACHABLE_PATTERN = /could not reach the lucy api/i;
 

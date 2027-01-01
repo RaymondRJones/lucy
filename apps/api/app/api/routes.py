@@ -453,6 +453,9 @@ async def upload_binary(
     content = await file.read()
     content_type = detect_upload_type(content)
     if content_type is None:
+        if upload.upload_status == UploadStatus.requested.value:
+            # Nothing was stored, so a leftover record would only look like a file.
+            uploads_service.delete_upload(session, upload)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This file is not a readable PDF, JPG, or PNG. If it is a locked or damaged PDF, save a new copy without a password.",

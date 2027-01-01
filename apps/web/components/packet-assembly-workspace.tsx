@@ -1413,13 +1413,14 @@ export function PacketAssemblyWorkspace() {
                                           : "The new file prints after what is attached now."}{" "}
                                         <button
                                           type="button"
-                                          onClick={() =>
+                                          onClick={() => {
                                             setAddingFiles((current) => {
                                               const next = { ...current };
                                               delete next[item.code];
                                               return next;
-                                            })
-                                          }
+                                            });
+                                            updateDraft(item.code, defaultUploadDraft());
+                                          }}
                                           className="font-semibold text-pine underline-offset-4 hover:underline"
                                         >
                                           Cancel
