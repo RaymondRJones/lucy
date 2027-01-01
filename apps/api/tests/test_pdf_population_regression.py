@@ -77,6 +77,8 @@ from app.services.pdf_fields import (
     add_unit_fields,
 )
 
+pytestmark = pytest.mark.slow
+
 TEMPLATE_DIR = Path("blank-immigration-documents")
 QUESTIONNAIRE_FORMS = ("i485", *SUPPLEMENTAL_FORM_KEYS)
 ALL_FORMS = (*QUESTIONNAIRE_FORMS, "g1145", "g1450", "g1650")

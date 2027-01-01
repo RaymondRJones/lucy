@@ -53,9 +53,19 @@ That command ingests the `MARRIAGE_EVIDENCE/` folder into the local case workspa
 
 ## Test, Lint, And Typecheck Commands
 
-Run the smallest relevant set for the files you changed. For broad or risky changes, run all of them.
+Run the smallest relevant set for the files you changed. The full API suite is by far the most expensive command here
+(about 4 CPU minutes and 1 GB of memory), and several agents often share one computer. So:
+
+1. While working, run only the test files for what you changed: `node scripts/python.mjs -m pytest apps/api/tests/test_x.py`.
+2. Before committing, run `npm run test:api:fast`, which leaves out the tests that fill, merge, or render whole PDFs.
+3. If you are opening a pull request, leave the full `npm run test:api` to CI. Otherwise run it once, on the final code.
+4. When several worktrees will be merged together, run the full suite once on the combined branch, not once in each.
+5. Run one test command at a time. Never start a second full run while one is going.
+
+Say in the handoff which of these you ran.
 
 ```bash
+npm run test:api:fast
 npm run test:api
 npm run test:web
 npm run lint:api
@@ -68,14 +78,15 @@ Notes:
 
 - The `npm run` Python commands go through `scripts/python.mjs`, which finds `.venv313` on Windows, macOS, and Linux.
 - In a git worktree those commands use the main checkout's environment with the worktree's code, so do not create another `.venv313` unless they ask for one. Run other Python commands through `node scripts/python.mjs` too: the main checkout's Python on its own would run the main checkout's code.
-- `npm run lint:api` runs Ruff. CI (`.github/workflows/ci.yml`) runs all of these on every pull request, plus a dependency audit.
+- `npm run lint:api` runs Ruff. CI (`.github/workflows/ci.yml`) runs all of these on every pull request, plus a dependency audit. It skips the API tests when only the web app or docs changed.
 - `npm run check:uscis` compares stored editions, fee and address review dates, the family-based lockbox table, and blank templates with live USCIS pages. `.github/workflows/uscis-updates.yml` runs it daily and opens an issue on any difference.
 - `apps/api/tests/test_print_output.py` renders generated forms at print resolution and decodes every PDF417 barcode. Run it after changing PDF generation or replacing a template.
 - `npm run test:web` runs the Playwright browser tests in `apps/web/e2e/` against its own servers, started by `scripts/test-web.mjs` on free ports with temporary data. Never start Playwright directly: the API would open `storage/`. Install the browser once with `npm exec --workspace web -- playwright install --only-shell chromium`.
 - API tests write to a temporary directory set up in `apps/api/tests/conftest.py`, never to `storage/`.
 - After changing Python dependencies in `apps/api/pyproject.toml`, regenerate `apps/api/requirements-dev.lock` with `uv pip compile apps/api/pyproject.toml --extra dev --universal --python-version 3.13 --no-header --no-annotate -o apps/api/requirements-dev.lock`.
 - `npm run build:web` is the main confidence check for frontend integration issues.
-- If you change ingestion, checklist, QA, or USCIS content behavior, run `npm run test:api`.
+- If you change ingestion, checklist, QA, or USCIS content behavior, the full suite must pass before merging, in CI or locally.
+- Mark a new API test `@pytest.mark.slow` if it assembles a packet or takes more than about 4 seconds.
 
 ## Coding Conventions
 
@@ -179,11 +190,11 @@ A change is done when all of the following are true:
 
 Minimum verification by change type:
 
-- API/business-logic change: `npm run test:api`
+- API/business-logic change: the affected test files and `npm run test:api:fast`, then the full suite in CI or once locally
 - Frontend change: `npm run typecheck:web` and `npm run build:web`
 - Web UX/presentation change: also run `npm run lint:web` when practical
 - Change to a flow the browser tests cover, such as its wording or buttons: `npm run test:web`
-- Ingestion/rules/QA change: `npm run test:api`, then re-run `npm run ingest:evidence` if the change affects imported case behavior
+- Ingestion/rules/QA change: the same, then re-run `npm run ingest:evidence` if the change affects imported case behavior
 
 ## PR And Commit Expectations
 

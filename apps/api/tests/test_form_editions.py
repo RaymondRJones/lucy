@@ -26,6 +26,8 @@ from app.services.pdf_fields import (
     template_field_names,
 )
 
+pytestmark = pytest.mark.slow
+
 TEMPLATE_DIR = Path("blank-immigration-documents")
 I485_TEMPLATE = TEMPLATE_DIR / "i-485.pdf"
 I864_TEMPLATE = TEMPLATE_DIR / "i-864.pdf"

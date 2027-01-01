@@ -44,6 +44,8 @@ from app.services.pdf_fields import (
     set_checkbox_values,
 )
 
+pytestmark = pytest.mark.slow
+
 # Forms are printed and mailed, and USCIS scans each page's PDF417 barcode. It encodes FORM|EDITION|PAGE.
 TEMPLATE_DIR = Path("blank-immigration-documents")
 PRINT_DPI = 300

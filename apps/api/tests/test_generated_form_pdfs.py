@@ -54,6 +54,8 @@ from app.services.pdf_fields import (
     PART14_ADDITIONAL_INFO_DA,
 )
 
+pytestmark = pytest.mark.slow
+
 TEMPLATE_DIR = Path("blank-immigration-documents")
 READY_PREVIEW = {
     "generation_status": "ready_for_user_review",

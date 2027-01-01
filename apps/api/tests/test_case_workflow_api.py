@@ -137,6 +137,7 @@ def _issue_codes(client: TestClient, case_id: str) -> set[str]:
     return {issue["code"] for issue in client.get(f"{API}/cases/{case_id}/qa").json()["issues"]}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("image_format", ["JPEG", "PNG"])
 def test_image_evidence_prints_as_a_letter_page(client, session, tmp_path, image_format):
     case_id = _case(client)
@@ -283,6 +284,7 @@ def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session
     assert any(warning.startswith("Form I-485: this packet uses your uploaded copy") for warning in packet["warnings"])
 
 
+@pytest.mark.slow
 def test_packet_says_when_a_generated_form_replaces_an_upload(session, tmp_path):
     case = _seed_complete_case(session)
 
@@ -407,6 +409,7 @@ def test_packet_rejects_a_bad_card_instead_of_leaving_out_payment(client, sessio
     assert response.json()["detail"] == "The card has expired."
 
 
+@pytest.mark.slow
 def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, tmp_path):
     case_id = _case(client)
     packet = client.post(
@@ -427,6 +430,7 @@ def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, 
     assert list(generated.glob(f"{case_id}-*.pdf"))
 
 
+@pytest.mark.slow
 def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, tmp_path):
     case_id = _case(client)
     client.post(f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX"})
@@ -435,6 +439,7 @@ def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, 
     assert (settings.generated_dir / f"{case_id}-full-packet.pdf").exists()
 
 
+@pytest.mark.slow
 def test_deleting_a_case_removes_its_records_and_files_only(client, session, tmp_path):
     kept_id, removed_id = _case(client), _case(client)
     for case_id in (kept_id, removed_id):
@@ -487,6 +492,7 @@ def _case_without_form_uploads(session: Session) -> CaseRecord:
     return case
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("unfinished", "expected", "is_ready"),
     [
@@ -511,6 +517,7 @@ def test_review_and_packet_agree_on_a_combined_i130_upload(
     assert ("i130a_missing_required_answers" in {issue.code for issue in issues}) is not is_ready
 
 
+@pytest.mark.slow
 def test_an_unusable_form_upload_does_not_count_as_the_form(session, tmp_path):
     case = _create_case(session, "Unusable upload")
     _seed_base_intake(session, case, sample_answers())
@@ -526,6 +533,7 @@ def test_an_unusable_form_upload_does_not_count_as_the_form(session, tmp_path):
     assert sum("your uploaded copy cannot be used" in warning for warning in result.warnings) == 2
 
 
+@pytest.mark.slow
 def test_packet_prints_only_the_newest_copy_of_a_form(session, tmp_path):
     case = _create_case(session, "Two copies")
     _seed_base_intake(session, case, sample_answers())
