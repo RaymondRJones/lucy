@@ -799,6 +799,8 @@ CONDITIONAL_QUESTIONS_NOT_ON_THE_STANDARD_PATH: dict[str, set[str]] = {
     "i131": {
         "beneficiary_mailing_postal_code",
         "beneficiary_mailing_province",
+        # The profiles were not paroled, so they have no USPID.
+        "beneficiary_uspid",
         "i131_prior_advance_parole_date",
         "i131_prior_advance_parole_disposition",
         "i131_prior_reentry_refugee_document_date",
