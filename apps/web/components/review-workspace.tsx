@@ -18,7 +18,7 @@ import {
 } from "@/components/ui";
 import { generateChecklist, getCase, getChecklist, getPrescreenState, getQa, listUploads, runQa } from "@/lib/api";
 import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
-import { DONE_STATUSES, evidenceAttachment } from "@/lib/evidence";
+import { DONE_STATUSES, evidenceAttachment, getSatisfiedChecklistCodes } from "@/lib/evidence";
 import { loadFormStatuses, type FormStatuses } from "@/lib/form-status";
 import { packetFormHref, packetFormOptionForKey, type PacketFormKey } from "@/lib/packet-form-flow";
 import type { CaseSummary, ChecklistItem, PrescreenState, QaIssue, QaResults, UploadRecord } from "@/lib/types";
@@ -192,9 +192,17 @@ export function ReviewWorkspace() {
   const startHref = caseSummary ? actionHref(prescreenDone ? "/i485-ingestion" : "/prescreen", caseSummary.id) : "/prescreen";
   const startLabel = prescreenDone ? "Continue to forms" : "Continue prescreen";
 
+  // The review decides whether a form is complete. Skip forms it already lists, or whose uploaded copy it accepted.
+  const uploadedCodes = qa && readinessLabel !== "Not started" ? uploads.flatMap(getSatisfiedChecklistCodes) : [];
+  const formsSettledByReview = new Set(
+    [...openIssues.filter((issue) => /^missing_form_|_missing_required_answers$/.test(issue.code)).map((issue) => issue.checklist_item_code), ...uploadedCodes].map(
+      (code) => (code ? FORM_KEYS_BY_CODE[code] : undefined),
+    ),
+  );
+
   // Required answers still empty on the forms themselves; a ticked "Completed Form" checklist row does not fill them in.
   const formsMissing = (Object.entries(formStatuses) as Array<[PacketFormKey, { missing: number } | undefined]>).filter(
-    (entry): entry is [PacketFormKey, { missing: number }] => Boolean(entry[1]?.missing),
+    (entry): entry is [PacketFormKey, { missing: number }] => Boolean(entry[1]?.missing) && !formsSettledByReview.has(entry[0]),
   );
   const formAnswersMissing = formsMissing.reduce((sum, [, status]) => sum + status.missing, 0);
 

@@ -288,7 +288,8 @@ prescreen completion, and each form's `missing_required_count` from its fill pre
 - Review lists one row per task: blocking QA issues, prescreen flags, empty required form answers, unticked required
   checklist items, required evidence with no file, and items ticked done with no file. Blocking rows (QA blocking issues,
   empty required answers, unticked required items) lock the way to Print packet. Important rows need an
-  acknowledgement. With no checklist yet, Review says there is nothing to review instead of reporting all clear.
+  acknowledgement. Forms the review already lists, or whose uploaded copy it accepted, are not listed again from the fill
+  preview. With no checklist yet, Review says there is nothing to review instead of reporting all clear.
 - Print packet will not assemble until the prescreen is finished, because the fee list follows the checklist, which
   follows the prescreen. A full packet with required or ticked evidence missing needs a "paper copies" confirmation.
   Fees due with no payment form, or a payable fee unticked, need a confirmation that the user will include their own
