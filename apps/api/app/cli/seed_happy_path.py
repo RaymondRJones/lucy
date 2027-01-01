@@ -139,6 +139,7 @@ SUPPLEMENTAL_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "i131": {
         "i131_application_type": "advanced_parole_i485_pending",
+        "i131_refugee_status": False,
         "beneficiary_mailing_country": "United States",
         "i131_physical_same_as_mailing": True,
         "beneficiary_race_primary": "white",

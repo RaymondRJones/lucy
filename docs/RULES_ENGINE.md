@@ -254,9 +254,21 @@ Packet QA reuses it, as described above, but calling the endpoint does not chang
 - I-765 Items 2-4 and I-131 Part 2 Item 2 take other names as "Family name, Given name Middle name", one per line. Lines
   without a comma go to the additional information section as written, since the family name cannot be identified.
 - The I-131 map follows the 04/22/26 edition (verified 2026-12-31, https://www.uscis.gov/i-131). Contact details moved to Part 9
-  and additional information to Part 12. Part 2 Item 2 now asks for the birth date used with each other name, which Lucy leaves
-  blank with a warning. The instructions ask for a travel explanation only when Form I-131 is filed separately from Form I-485,
+  and additional information to Part 12. The instructions ask for a travel explanation only when Form I-131 is filed separately from Form I-485,
   so that checklist item is recommended rather than required.
+- I-131 Part 1 Item 13 (refugee status) is a required question, because the form asks every applicant. Lucy never proposes an
+  answer, so an I-131 finished before the question existed reads as incomplete until it is answered. A yes is flagged as outside
+  the standard case (`i131_refugee_status`), like a non-I-485 application type.
+- I-131 Part 2 Item 2 birth dates are one per line, in the order of the other names. The question is optional because most
+  applicants have no other names. A name with no readable date leaves its box blank, and more dates than names leaves them all
+  blank. Either way an `important` `i131_box_left_blank` flag and a generation warning name the names affected. Names past the
+  three rows go to Part 12 Items 3-5 with their dates. Lucy never copies the current birth date.
+- The same flag and warning cover optional I-131 boxes left blank: height, weight, daytime phone, a physical address that differs
+  from the mailing one, and the date and disposition of a prior travel document. `services/i131.py` lists them. Generation also
+  warns about a blank Social Security number (the instructions say to write N/A), a blank I-94 expiration date, and parts
+  Lucy has no questions for: replacement details, interpreter, preparer, and additional information.
+- The I-131 race question takes one answer. When the I-485 lists that race with others, every listed race is ticked. Part 7 Items
+  2-3 wrap to the box, and an answer longer than its four lines is named in the generation warnings.
 - I-130A employment history fills Employer 1 and 2 when structured and otherwise goes to Part 7. The more specific current
   employer answers win over the history's first row.
 - A critical prescreen flag, such as a denied Form I-130, is a blocking QA issue and is named in packet warnings, and the I-485 and

@@ -293,7 +293,7 @@ def expected_i131(p: Profile) -> Expected:
             "Part9_Line2_MobilePhone[0]": p["beneficiary_mobile_phone"],
             "Part9_Line3_Email[0]": p["beneficiary_email"],
         },
-        on={"Part2_Line8_Gender[1]" if p["beneficiary_sex"] == "male" else "Part2_Line8_Gender[0]"},
+        on={"Part2_Line8_Gender[1]" if p["beneficiary_sex"] == "male" else "Part2_Line8_Gender[0]", "P1_Line13_YesNo[1]"},
     )
     expected.unit(p.beneficiary_unit, "Part2_Line3_Unit[1]", "Part2_Line3_Unit[0]", "Part2_Line3_Unit[2]", "Part2_Line3_AptSteFlrNumber[0]")
     return expected

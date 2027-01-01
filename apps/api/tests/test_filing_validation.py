@@ -518,7 +518,7 @@ def test_filing_validation_i131_flags_missing_travel_facts_and_evidence():
     assert "form_i131_beneficiary_i94_evidence_missing_required" in codes
     assert "form_i131_beneficiary_passport_bio_evidence_missing_required" in codes
     assert "form_i131_beneficiary_passport_photos_evidence_missing_required" in codes
-    assert report["forms"][0]["source"]["questionnaire_version"] == "i131-04-22-26-local-v1"
+    assert report["forms"][0]["source"]["questionnaire_version"] == "i131-04-22-26-local-v2"
 
 
 def test_filing_validation_i131_passes_with_core_facts_and_evidence():
@@ -1097,7 +1097,7 @@ def test_filing_validation_capabilities_route_lists_templates_and_roadmap():
         assert by_code["form_i765"]["status"] == "partial"
         assert by_code["form_i131"]["status"] == "partial"
         assert by_code["form_i131"]["template_field_count"] > 0
-        assert by_code["form_i131"]["source"]["questionnaire_version"] == "i131-04-22-26-local-v1"
+        assert by_code["form_i131"]["source"]["questionnaire_version"] == "i131-04-22-26-local-v2"
         assert by_code["form_i130"]["status"] == "partial"
         i130_template_path = by_code["form_i130"]["default_template_path"]
         assert i130_template_path is None or i130_template_path.lower().endswith("i-130.pdf")
