@@ -234,7 +234,7 @@ export function confirmUpload(
     replace_existing?: boolean;
   },
 ) {
-  return apiFetch<UploadRecord>(`/api/v1/uploads/${uploadId}/confirm`, {
+  return apiFetch<UploadRecord & { kept_files: string[] }>(`/api/v1/uploads/${uploadId}/confirm`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -245,7 +245,7 @@ export function listUploads(caseId: string) {
 }
 
 export function deleteUpload(uploadId: string) {
-  return apiFetch<void>(`/api/v1/uploads/${uploadId}`, {
+  return apiFetch<{ kept_files: string[] }>(`/api/v1/uploads/${uploadId}`, {
     method: "DELETE",
   });
 }

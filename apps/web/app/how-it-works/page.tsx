@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { PublicPage } from "@/components/public-page";
+import { StartPacketLink } from "@/components/start-packet-link";
 import { buttonClass, cardClass, cx } from "@/components/ui";
 
 const STEPS = [
@@ -53,9 +54,7 @@ export default function HowItWorksPage() {
         ))}
       </ol>
       <div className="flex flex-wrap items-center gap-3">
-        <Link href="/prescreen" className={buttonClass("primary", "lg")}>
-          Start a new packet
-        </Link>
+        <StartPacketLink className={buttonClass("primary", "lg")}>Start a new packet</StartPacketLink>
         <Link href="/legal-disclaimer" className={buttonClass("ghost", "lg")}>
           Read what Lucy is not
         </Link>

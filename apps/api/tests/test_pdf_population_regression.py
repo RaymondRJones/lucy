@@ -965,6 +965,8 @@ def _round_trip_value(question_id: str, index: int) -> tuple[Any, str]:
         return "TX", "TX"
     if question_id.endswith("_phone"):
         return f"555{index:07d}", f"555{index:07d}"
+    if question_id.endswith(("_a_number", "_social_security_number")):
+        return f"{index:09d}", f"{index:09d}"
     return f"Q{index}", f"Q{index}"
 
 

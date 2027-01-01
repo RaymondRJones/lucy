@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -56,7 +56,8 @@ class CaseCreateRequest(BaseModel):
 
 
 class CaseUpdateRequest(BaseModel):
-    case_name: str | None = Field(default=None, min_length=3, max_length=255)
+    # May be left out, but not cleared with null like the others.
+    case_name: str = Field(default="", min_length=3, max_length=255)
     petitioner_email: str | None = Field(default=None, max_length=255)
     beneficiary_email: str | None = Field(default=None, max_length=255)
     country_of_focus: str | None = Field(default=None, max_length=64)
@@ -231,6 +232,11 @@ class UploadedDocumentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class UploadConfirmedRead(UploadedDocumentRead):
+    # Replaced files that could not be deleted.
+    kept_files: list[str] = Field(default_factory=list)
+
+
 class QAIssueRead(BaseModel):
     id: UUID
     severity: str
@@ -396,12 +402,12 @@ class G1450GeneratedPdfRead(BaseModel):
     download_url: str
 
 
-class CaseDeletedRead(BaseModel):
+class FilesDeletedRead(BaseModel):
     # Files that could not be deleted, such as a PDF open in another program.
     kept_files: list[str]
 
 
-class PaymentFilesDeletedRead(CaseDeletedRead):
+class PaymentFilesDeletedRead(FilesDeletedRead):
     deleted_count: int
 
 
@@ -639,7 +645,7 @@ class FormPdfGenerateResponseRead(BaseModel):
 
 class PacketAssemblyGenerateRequest(BaseModel):
     state_code: str | None = None
-    carrier: str = "usps"
+    carrier: Literal["usps", "private"] = "usps"
     include_upload_ids: list[UUID] | None = None
     include_supporting_evidence: bool = True
     include_generated_forms: bool = True
@@ -652,17 +658,15 @@ class PacketAssemblyGenerateRequest(BaseModel):
     def validate_single_payment_method(self) -> "PacketAssemblyGenerateRequest":
         if self.g1450_payment is not None and self.g1650_payment is not None:
             raise ValueError("Choose either card (G-1450) or bank account (G-1650) payment for a packet, not both.")
+        if (self.g1450_payment or self.g1650_payment) and self.g1450_selected_checklist_codes == []:
+            raise ValueError("Select at least one payment form to generate.")
         return self
 
     @field_validator("g1450_selected_checklist_codes")
     @classmethod
-    def validate_g1450_selected_checklist_codes(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return value
-        cleaned = [item.strip() for item in value if item.strip()]
-        if not cleaned:
-            raise ValueError("Select at least one payment form to generate.")
-        return cleaned
+    def clean_g1450_selected_checklist_codes(cls, value: list[str] | None) -> list[str] | None:
+        # An empty list means a packet without payment forms.
+        return value if value is None else [item.strip() for item in value if item.strip()]
 
 
 class PacketAssemblyDocumentRead(BaseModel):
@@ -714,4 +718,5 @@ class PacketAssemblyResponseRead(BaseModel):
     included_documents: list[PacketAssemblyDocumentRead]
     skipped_documents: list[PacketAssemblySkippedDocumentRead]
     warnings: list[str]
+    missing_form_labels: list[str] = Field(default_factory=list)
     mailing_recommendation: PacketMailingRecommendationRead | None = None

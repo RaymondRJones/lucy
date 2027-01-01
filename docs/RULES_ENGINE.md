@@ -162,6 +162,19 @@ The QA pass currently flags:
   SSN wording, and reusable biographic fields
 - The I-485 projection lists the current spouse (recorded under the petitioner's name) as each person's I-130
   Spouse 1, and the beneficiary's prior spouse as I-130 Spouse 2 when there is exactly one prior marriage
+- `beneficiary_current_*` facts are the physical address only. The mailing address has its own facts,
+  `beneficiary_mailing_*`, and `beneficiary_mailing_same_as_physical` says whether the two are the same. Forms I-485, I-765,
+  and I-131 read and write both. A case that names one address uses it for both unless an answer says they differ, and an
+  address declared different is never filled from the other one. Cases saved earlier are read the same way.
+- When a newer answer gives a different street, the rest of the older address is dropped with it
+- The newest correction wins across forms. Saving a page again does not make its unchanged answers new, and answers filled in
+  automatically never replace one the case already has. Forms I-765, I-131, and I-130A read saved I-485 answers only for
+  facts the case lacks.
+- `first_marriage_for_both` is derived only when nobody answered it: true when both spouses' counts are 1, false when either is
+  above 1. One spouse's count alone never answers it for both.
+- "Entered legally" alone never picks a prescreen entry choice or an I-485 arrival type
+- Form I-864 dependents, prior sponsorships, and combined-income counts are never prefilled. Domicile is prefilled only for a
+  citizen whose home address is in the United States, and "same as mailing" follows the sponsor's own two addresses.
 - A form that already has its own street for an address keeps the rest of that address as saved: blank unit,
   city, state, ZIP, and country answers are not filled from case facts, so a mailing PO Box never takes the
   apartment number of a physical address
@@ -194,8 +207,7 @@ Left out on purpose:
 
 - Already reported by QA: `*_missing_required` answers and evidence, questionnaire and prescreen flags, fee review, pay stubs,
   and the missing I-485 behind Forms I-765 and I-131.
-- Not a problem in a valid case: `*_unmapped_pdf_field` fires dozens of times on a complete I-485, and the prior-marriage
-  scope findings fire on cases Lucy supports through the prior-marriage checklist item.
+- Not a problem in a valid case: the prior-marriage scope findings fire on cases Lucy supports through the prior-marriage checklist item.
 - Nothing the user can fix in Review: `*_template_unavailable` and `*_template_field_mismatch`. Print packet reports a form it
   cannot generate.
 
@@ -211,12 +223,11 @@ continue. It drops to `recommended`, with a reminder about proof, when the Form 
 - a household income (`i864_household_income`) that meets the guideline, with at least one person counted in
   `i864_household_members_combining_income_count`. Without that count, the household income may only repeat an old answer.
 
-An active-duty sponsor (`spouse_us_military`) is compared with the 100% column. The household size comes from Form I-864 first,
-because I-485 Item 57 saves to the same intake key and may count fewer people. Sources, verified 2026-12-31:
+An active-duty sponsor (`spouse_us_military`) is compared with the 100% column. The household size comes from Form I-864 or the
+prescreen. I-485 Item 57 has its own fact, `public_charge_household_size`, because it may count fewer people. Sources, verified 2026-12-31:
 https://www.uscis.gov/i-864p and https://www.uscis.gov/sites/default/files/document/forms/i-864instr.pdf (edition 08/24/26).
 
-Two differences do not count as conflicts: the same fact written another way (`CA` and `California`, `A-123` and `123`), and a
-mailing address from Form I-765 or I-131, which those forms save over the shared current address.
+The same fact written another way (`CA` and `California`, `A-123` and `123`) does not count as a conflict.
 
 ## Filing validation extension API
 
@@ -242,6 +253,9 @@ Packet QA reuses it, as described above, but calling the endpoint does not chang
   question's item number against the template's own field wording). Answers saved to the earlier combined questions, such
   as `human_trafficking` or `weapons_training_or_violence`, are retained but never carried over, because a combined "no"
   would attest to items the applicant was not asked. Existing cases show the individual items as missing until answered.
+- The class of admission and I-94 number are required unless the applicant entered without admission or parole.
+- On Forms I-765 and I-864, a physical address declared different from the mailing one is required, and so is the Social Security
+  number on Form I-765 when SSA issued a card.
 - The form's follow-ups are required only when they apply: Items 29, 35.b, 40, 20, 21, 75 and 84, other dates of birth and
   A-Numbers, grade completed, children, prior marriages, and organizations.
 - Part 3 ticks one box from `i485_i864_exemption`. Other names, other dates of birth, other A-Numbers, prior marriages,
@@ -273,8 +287,8 @@ Packet QA reuses it, as described above, but calling the endpoint does not chang
   employer answers win over the history's first row.
 - A critical prescreen flag, such as a denied Form I-130, is a blocking QA issue and is named in packet warnings, and the I-485 and
   I-130 validators report it as blocking, so a case cannot read as ready while prescreen is blocked. Saving a blocked prescreen reruns QA so the stored label updates at once.
-- Saving prescreen answers or an I-485 or supplemental form page rebuilds an existing checklist, keeping completion statuses, so an
-  answer such as a prior marriage adds its evidence item without a manual rebuild. Cases with no checklist yet are left alone.
+- Saving prescreen answers or an I-485 or supplemental form page rebuilds an existing checklist, keeping completion statuses, except that an item
+  which starts to apply loses its old "not applicable" status, so an answer such as a prior marriage adds its evidence item without a manual rebuild. Cases with no checklist yet are left alone.
   Once a case has been reviewed, the same saves, form imports, and upload changes also rerun QA (`refresh_case_review`).
 - Missing required I-485 answers are a blocking QA issue, so a case with a started I-485 cannot read as ready to print.
 - `choose_form_sources` in `form_readiness.py` decides for both QA and the packet whether each form is generated or taken from an
@@ -288,6 +302,9 @@ Packet QA reuses it, as described above, but calling the endpoint does not chang
   reported as unmapped.
 - I-485 Part 1 Items 12 and 14 print the class label for a recognized class, including spaced forms such as `B 2`. A description
   too long for the 20-character box collapses to its class. A shorter answer such as `F-1 OPT` keeps its wording.
+- The class of admission list follows the DHS I-94 admissions table (read 2027-01-01,
+  https://ohss.dhs.gov/topics/immigration/yearbook/2022/NIsupptable1). Questions marked `allow_other` also take a typed value, and
+  date questions with an `alternate_value` also take `D/S`, which prints as typed.
 - I-130 Part 4 Item 21.a is a dropdown that accepts only the codes in `I130_CLASS_OF_ADMISSION_CODES`, read from the blank form.
   An answer with no matching option, such as `TN` (the form offers `TN1` and `TN2`), is left blank with a generation warning and
   a `form_i130_class_of_admission_not_offered` validation issue. Lucy does not guess the option.

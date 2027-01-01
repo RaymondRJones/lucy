@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState, useTransition } from "react";
 
-import { AppShell } from "@/components/app-shell";
+import { AppShell, switchToCase } from "@/components/app-shell";
 import { CaseSelector } from "@/components/case-selector";
 import {
   Badge,
@@ -181,6 +181,11 @@ function formatCurrency(value: string) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(parsed);
 }
 
+// A file open in another program stays on disk after its record is gone, so the user has to delete it.
+function keptFilesNote(files: string[]) {
+  return files.length ? ` Could not delete these files because another program has them open. Close them, then delete them yourself: ${files.join(", ")}` : "";
+}
+
 function packetDocumentKey(
   document: {
     source_type: string;
@@ -265,34 +270,30 @@ function bankFormHasUserInput(form: G1650BankDetails) {
   );
 }
 
+// Filer state and carrier of each case made by npm run seed:packet-scenarios, by the word after the prefix.
+const SCENARIO_PREFIX = "Packet scenario - ";
+const SCENARIO_DEFAULTS: Record<string, { stateCode: string; carrier: "usps" | "private" }> = {
+  California: { stateCode: "CA", carrier: "usps" },
+  Texas: { stateCode: "TX", carrier: "private" },
+  Georgia: { stateCode: "GA", carrier: "usps" },
+  Arizona: { stateCode: "AZ", carrier: "private" },
+  Colorado: { stateCode: "CO", carrier: "usps" },
+  Washington: { stateCode: "WA", carrier: "usps" },
+  Illinois: { stateCode: "IL", carrier: "private" },
+};
+
 function scenarioDefaults(caseName: string) {
-  const normalized = caseName.toLowerCase();
-  if (!normalized.startsWith("packet scenario - ")) {
-    return null;
-  }
-  if (normalized.includes("california")) {
-    return { stateCode: "CA", carrier: "usps" as const };
-  }
-  if (normalized.includes("texas")) {
-    return { stateCode: "TX", carrier: "private" as const };
-  }
-  if (normalized.includes("georgia")) {
-    return { stateCode: "GA", carrier: "usps" as const };
-  }
-  if (normalized.includes("arizona")) {
-    return { stateCode: "AZ", carrier: "private" as const };
-  }
-  return null;
+  return caseName.startsWith(SCENARIO_PREFIX) ? SCENARIO_DEFAULTS[scenarioShortLabel(caseName).split(" ")[0]] : undefined;
 }
 
 function scenarioShortLabel(caseName: string) {
-  return caseName.replace("Packet scenario - ", "");
+  return caseName.replace(SCENARIO_PREFIX, "");
 }
 
 function uniqueScenarioCases(cases: CaseSummary[]) {
   const byName = new Map<string, CaseSummary>();
   for (const candidate of cases) {
-    if (!scenarioDefaults(candidate.case_name) || byName.has(candidate.case_name)) {
+    if (!candidate.case_name.startsWith(SCENARIO_PREFIX) || byName.has(candidate.case_name)) {
       continue;
     }
     byName.set(candidate.case_name, candidate);
@@ -352,18 +353,19 @@ export function PacketAssemblyWorkspace() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("card");
   const [bankForm, setBankForm] = useState<G1650BankDetails>(DEFAULT_BANK_FORM);
   const [paymentUploadFile, setPaymentUploadFile] = useState<File | null>(null);
-  const [result, setResult] = useState<PacketAssemblyResponse | null>(null);
+  const [result, setResult] = useState<(PacketAssemblyResponse & { withEvidence: boolean }) | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const loadCaseArtifacts = useCallback(async (caseId: string) => {
-    const [loadedChecklist, loadedUploads, loadedPaymentOptions, loadedPrescreen] = await Promise.all([
-      generateChecklist(caseId).catch(() => getChecklist(caseId)),
-      listUploads(caseId).catch(() => []),
-      getG1450PaymentOptions(caseId).catch(() => null),
-      getPrescreenState(caseId).catch(() => null),
+    // The fee list is read from the checklist, so the checklist has to exist first.
+    const loadedChecklist = await generateChecklist(caseId).catch(() => getChecklist(caseId));
+    const [loadedUploads, loadedPaymentOptions, loadedPrescreen] = await Promise.all([
+      listUploads(caseId),
+      getG1450PaymentOptions(caseId),
+      getPrescreenState(caseId),
     ]);
-    setPrescreenPct(loadedPrescreen ? loadedPrescreen.evaluation.completion_pct : null);
+    setPrescreenPct(loadedPrescreen.evaluation.completion_pct);
     return { loadedChecklist, loadedUploads, loadedPaymentOptions };
   }, []);
 
@@ -371,17 +373,15 @@ export function PacketAssemblyWorkspace() {
     const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(nextCase.id);
     const defaults = scenarioDefaults(nextCase.case_name);
     const defaultPaymentCodes =
-      loadedPaymentOptions?.options
+      loadedPaymentOptions.options
         .filter((option) => option.is_payable && PACKET_PAYMENT_CODES.has(option.checklist_code))
-        .map((option) => option.checklist_code) ?? [];
+        .map((option) => option.checklist_code);
     setCaseSummary(nextCase);
     setCaseIdInput(nextCase.id);
     setChecklist(loadedChecklist);
     setUploads(loadedUploads);
     setPaymentOptions(loadedPaymentOptions);
     setSelectedPaymentCodes(defaultPaymentCodes);
-    setPaymentUploadFile(null);
-    setResult(null);
     if (defaults) {
       setStateCode(defaults.stateCode);
       setCarrier(defaults.carrier);
@@ -435,9 +435,9 @@ export function PacketAssemblyWorkspace() {
       setMessage("Paste a case ID first.");
       return;
     }
-    startTransition(() => {
-      getCase(trimmedCaseId)
-        .then((loadedCase) => setActiveCase(loadedCase))
+    startTransition(async () => {
+      await getCase(trimmedCaseId)
+        .then(switchToCase)
         .catch((error) => {
           setMessage(error instanceof Error ? error.message : "Could not load that case ID.");
         });
@@ -451,22 +451,9 @@ export function PacketAssemblyWorkspace() {
 
   function handleScenarioSelect(caseId: string) {
     const selectedCase = scenarioCases.find((scenario) => scenario.id === caseId);
-    if (!selectedCase) {
-      return;
+    if (selectedCase) {
+      switchToCase(selectedCase);
     }
-    startTransition(() => {
-      setActiveCase(selectedCase).catch((error) => {
-        setMessage(error instanceof Error ? error.message : "Could not load that scenario.");
-      });
-    });
-  }
-
-  function handleSavedCaseSelect(nextCase: CaseSummary) {
-    startTransition(() => {
-      setActiveCase(nextCase).catch((error) => {
-        setMessage(error instanceof Error ? error.message : "Could not load that case.");
-      });
-    });
   }
 
   const uploadsByCode = useMemo(() => {
@@ -585,8 +572,8 @@ export function PacketAssemblyWorkspace() {
       return;
     }
 
-    startTransition(() => {
-      requestUpload(caseSummary.id, {
+    startTransition(async () => {
+      await requestUpload(caseSummary.id, {
         checklist_item_code: item.code,
         original_filename: file.name,
         mime_type: file.type || "application/pdf",
@@ -595,17 +582,13 @@ export function PacketAssemblyWorkspace() {
       })
         .then(async (request) => {
           await uploadBinary(request.upload_url, file);
-          await confirmUpload(request.upload_id, {
+          const { kept_files: keptFiles } = await confirmUpload(request.upload_id, {
             document_type: item.code,
             document_language: draft.documentLanguage,
             has_translation: draft.hasTranslation,
             replace_existing: addingFiles[item.code] === "replace",
           });
-          const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
-          setCaseSummary(await getCase(caseSummary.id));
-          setChecklist(loadedChecklist);
-          setUploads(loadedUploads);
-          setPaymentOptions(loadedPaymentOptions);
+          // The file is stored now, so forget the draft before anything else can fail and invite a second upload.
           setUploadDrafts((current) => ({
             ...current,
             [item.code]: defaultUploadDraft(),
@@ -616,7 +599,12 @@ export function PacketAssemblyWorkspace() {
             return next;
           });
           setResult(null);
-          setMessage(`Uploaded ${file.name}.`);
+          const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
+          setCaseSummary(await getCase(caseSummary.id));
+          setChecklist(loadedChecklist);
+          setUploads(loadedUploads);
+          setPaymentOptions(loadedPaymentOptions);
+          setMessage(`Uploaded ${file.name}.${keptFilesNote(keptFiles)}`);
         })
         .catch((error) => {
           setMessage(error instanceof Error ? error.message : "Upload failed.");
@@ -639,8 +627,8 @@ export function PacketAssemblyWorkspace() {
       return;
     }
 
-    startTransition(() => {
-      requestUpload(caseSummary.id, {
+    startTransition(async () => {
+      await requestUpload(caseSummary.id, {
         checklist_item_code: "payment_g1450",
         original_filename: file.name,
         mime_type: file.type || "application/pdf",
@@ -654,12 +642,12 @@ export function PacketAssemblyWorkspace() {
             document_language: "english",
             has_translation: false,
           });
+          setPaymentUploadFile(null);
           const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
           setCaseSummary(await getCase(caseSummary.id));
           setChecklist(loadedChecklist);
           setUploads(loadedUploads);
           setPaymentOptions(loadedPaymentOptions);
-          setPaymentUploadFile(null);
           setPaymentMode("existing");
           setMessage(`Uploaded ${file.name}.`);
         })
@@ -681,16 +669,16 @@ export function PacketAssemblyWorkspace() {
       return;
     }
 
-    startTransition(() => {
-      deleteUpload(upload.id)
-        .then(async () => {
+    startTransition(async () => {
+      await deleteUpload(upload.id)
+        .then(async ({ kept_files: keptFiles }) => {
           const { loadedChecklist, loadedUploads, loadedPaymentOptions } = await loadCaseArtifacts(caseSummary.id);
           setCaseSummary(await getCase(caseSummary.id));
           setChecklist(loadedChecklist);
           setUploads(loadedUploads);
           setPaymentOptions(loadedPaymentOptions);
           setResult(null);
-          setMessage(`Removed ${upload.original_filename}.`);
+          setMessage(`Removed ${upload.original_filename}.${keptFilesNote(keptFiles)}`);
         })
         .catch((error) => {
           setMessage(error instanceof Error ? error.message : "Could not remove upload.");
@@ -704,21 +692,27 @@ export function PacketAssemblyWorkspace() {
     }
     if (
       !window.confirm(
-        "Delete the payment forms and this packet PDF from this computer? Print the packet first. You can assemble it again later.",
+        "Delete the payment forms, and any assembled packet PDF that holds them, from this computer? Print the packet first. You can assemble it again later.",
       )
     ) {
       return;
     }
-    startTransition(() => {
-      deletePaymentFiles(caseSummary.id)
-        .then(({ kept_files: keptFiles }) => {
+    startTransition(async () => {
+      await deletePaymentFiles(caseSummary.id)
+        .then(({ deleted_count: deletedCount, kept_files: keptFiles }) => {
           if (keptFiles.length) {
             setMessage(`Close these files in your PDF viewer, then try again: ${keptFiles.join(", ")}`);
             return;
           }
-          setResult(null);
+          if (resultHasPayment) {
+            setResult(null);
+          }
           setPaymentForm(DEFAULT_PAYMENT_FORM);
           setBankForm(DEFAULT_BANK_FORM);
+          if (!deletedCount) {
+            setMessage("This case has no generated payment files on this computer.");
+            return;
+          }
           setMessage(
             paymentUploads.length
               ? "Deleted the packet and generated payment forms. Your uploaded payment PDF is still here; remove it in Payment."
@@ -760,8 +754,8 @@ export function PacketAssemblyWorkspace() {
       }
     }
 
-    startTransition(() => {
-      generatePacketAssembly(caseSummary.id, {
+    startTransition(async () => {
+      await generatePacketAssembly(caseSummary.id, {
         state_code: stateCode,
         carrier,
         include_supporting_evidence: includeSupportingEvidence,
@@ -769,7 +763,12 @@ export function PacketAssemblyWorkspace() {
         allow_incomplete: true,
         ...(shouldGeneratePayment
           ? {
-              ...(payingByBank ? { g1650_payment: bankForm } : { g1450_payment: { ...paymentForm } }),
+              ...(payingByBank ? {
+                    g1650_payment: {
+                      ...bankForm,
+                      business_name: bankForm.account_ownership === "business" ? bankForm.business_name : "",
+                    },
+                  } : { g1450_payment: { ...paymentForm } }),
               g1450_selected_checklist_codes: selectedPaymentCodes,
             }
           : paymentMode === "generate"
@@ -777,7 +776,7 @@ export function PacketAssemblyWorkspace() {
             : {}),
       })
         .then((payload) => {
-          setResult(payload);
+          setResult({ ...payload, withEvidence: includeSupportingEvidence });
           const paymentSkipped = payload.skipped_documents.some(
             (document) => document.source_type === "generated_payment_form",
           );
@@ -945,8 +944,14 @@ export function PacketAssemblyWorkspace() {
           <Card className="border-pine/30">
             <SectionHeader
               id="result-heading"
-              eyebrow={resultHasPayment ? "Packet ready" : "Packet assembled, payment missing"}
-              title={`${includeSupportingEvidence ? "Full packet" : "Forms-only packet"} \u00b7 ${result.total_page_count} pages`}
+              eyebrow={
+                result.missing_form_labels.length
+                  ? `Packet is missing ${formatFieldList(result.missing_form_labels)}`
+                  : resultHasPayment
+                    ? "Packet ready"
+                    : "Packet assembled, payment missing"
+              }
+              title={`${result.withEvidence ? "Full packet" : "Forms-only packet"} \u00b7 ${result.total_page_count} pages`}
               description="Open the PDF and check every page before printing single-sided on letter paper."
               actions={
                 <>
@@ -957,13 +962,19 @@ export function PacketAssemblyWorkspace() {
                     href={apiUrl(result.download_url)}
                     target="_blank"
                     rel="noreferrer"
-                    className={buttonClass(resultHasPayment ? "primary" : "secondary", "md")}
+                    className={buttonClass(resultHasPayment && !result.missing_form_labels.length ? "primary" : "secondary", "md")}
                   >
                     Open packet PDF
                   </a>
                 </>
               }
             />
+            {result.missing_form_labels.length ? (
+              <Notice tone="danger" className="mt-4" title={`Packet is missing ${formatFieldList(result.missing_form_labels)}`}>
+                Lucy could not generate {result.missing_form_labels.length === 1 ? "this form" : "these forms"}. Do not mail this packet. See
+                the reason under Files left out of the packet, fix it, then assemble again.
+              </Notice>
+            ) : null}
             {!resultHasPayment ? (
               <Notice
                 tone="danger"
@@ -1076,7 +1087,7 @@ export function PacketAssemblyWorkspace() {
             <Card>
               <SectionHeader title="No case open" description="Open a saved case to attach evidence and assemble its packet." />
               <div className="mt-4 max-w-xl">
-                <CaseSelector selectedCaseId={caseIdInput} onSelect={handleSavedCaseSelect} disabled={isPending} label="Saved cases" />
+                <CaseSelector selectedCaseId={caseIdInput} onSelect={switchToCase} disabled={isPending} label="Saved cases" />
               </div>
             </Card>
           ) : null}
@@ -1163,7 +1174,7 @@ export function PacketAssemblyWorkspace() {
                       })
                     ) : (
                       <p className="rounded-lg border border-line bg-paper p-3 text-sm text-muted sm:col-span-2 lg:col-span-4">
-                        No payable forms are in this packet.
+                        {caseSummary ? "No payable forms are in this packet." : "Open a case to see its fees."}
                       </p>
                     )}
                   </div>
@@ -1356,6 +1367,16 @@ export function PacketAssemblyWorkspace() {
                 </button>
               </div>
             )}
+            {caseSummary && !resultHasPayment ? (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                <p className="min-w-0 flex-1 text-sm leading-6 text-muted">
+                  A packet you assembled earlier may hold your full card or bank details. Delete it once it is printed.
+                </p>
+                <button type="button" onClick={removePaymentFiles} disabled={isPending} className={buttonClass("secondary", "sm")}>
+                  Delete payment files
+                </button>
+              </div>
+            ) : null}
           </Card>
 
           <Card aria-labelledby="evidence-heading">

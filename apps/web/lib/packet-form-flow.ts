@@ -33,7 +33,8 @@ export function packetFormHref(formKey: PacketFormKey, caseId?: string | null) {
 }
 
 export function packetFormsForIncluded(includedForms?: string[] | null) {
-  if (!includedForms?.length) {
+  // An empty list means every form is paused. Only a missing one means the prescreen has not loaded.
+  if (!includedForms) {
     return PACKET_FORM_FLOW;
   }
   const included = new Set(includedForms);

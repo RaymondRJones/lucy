@@ -40,7 +40,7 @@ def build_validation_roadmap(requested_form_codes: list[str]) -> list[dict[str, 
         {
             "form_code": "form_i864",
             "status": "partial",
-            "next_step": "Add a full I-864 questionnaire map, poverty-guideline calculations, tax transcript checks, and sponsor/joint-sponsor branching.",
+            "next_step": "Expand the I-864 question map, and add tax transcript checks and joint-sponsor branching.",
         },
         {
             "form_code": "form_g1145",
@@ -50,7 +50,7 @@ def build_validation_roadmap(requested_form_codes: list[str]) -> list[dict[str, 
         {
             "form_code": "form_i765",
             "status": "partial",
-            "next_step": "Add a full I-765 question map, category-specific evidence branching, and PDF fill mapping.",
+            "next_step": "Expand the I-765 map beyond the pending-I-485 path and add category-specific evidence branching.",
         },
         {
             "form_code": "form_i131",
@@ -60,12 +60,12 @@ def build_validation_roadmap(requested_form_codes: list[str]) -> list[dict[str, 
         {
             "form_code": "form_i130",
             "status": "partial",
-            "next_step": "Expand the source-dated I-130 question map to every line and add generated-PDF output.",
+            "next_step": "Expand the source-dated I-130 question map to every line.",
         },
         {
             "form_code": "form_i130a",
             "status": "partial",
-            "next_step": "Expand the source-dated I-130A question map to every line and add generated-PDF output.",
+            "next_step": "Expand the source-dated I-130A question map to every line.",
         },
     ]
     for form_code in ROADMAP_FORM_CODES:

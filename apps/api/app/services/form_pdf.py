@@ -38,12 +38,15 @@ from app.services.pdf_fields import (
     as_pdf_date,
     field_length_warning,
     fill_continuation_slots,
+    number_for_pdf,
     overlong_field_names,
     read_blank_template,
     set_checkbox_values,
     set_text_values,
+    split_family_first_name,
     unprintable_character_warning,
     use_saved_appearances,
+    weight_digits,
 )
 
 DEFAULT_FORM_OUTPUT_DIR = settings.generated_dir
@@ -156,13 +159,6 @@ STATE_QUESTION_IDS = {
     "beneficiary_physical_state",
     "petitioner_current_state",
     "petitioner_physical_state",
-}
-
-PHONE_QUESTION_IDS = {
-    "beneficiary_phone",
-    "beneficiary_mobile_phone",
-    "petitioner_phone",
-    "petitioner_mobile_phone",
 }
 
 TEXT_FIELD_MAP: dict[str, dict[str, tuple[str, ...]]] = {
@@ -572,15 +568,6 @@ OTHER_NAME_MAPPINGS = {
 }
 
 
-def _parse_other_name(line: str) -> tuple[str, str, str] | None:
-    # Which word is the family name cannot be guessed, so only "Family, Given Middle" is split into boxes.
-    family, separator, rest = line.partition(",")
-    if not separator or not family.strip() or not rest.strip():
-        return None
-    given, _, middle = rest.strip().partition(" ")
-    return family.strip(), given, middle.strip()
-
-
 def _add_other_name_fields(
     *, mapping: OtherNameMapping, value: Any, birth_dates: Any, text_values: dict[str, str]
 ) -> tuple[list[str], list[str]]:
@@ -591,7 +578,7 @@ def _add_other_name_fields(
     continuation: list[str] = []
     continued_dates = False
     for line, birth_date in zip(names, dates, strict=True):
-        name = _parse_other_name(line)
+        name = split_family_first_name(line)
         fits = name and len(rows) < len(mapping.rows) and all(
             len(part) <= limit for part, limit in zip(name, mapping.limits, strict=True)
         )
@@ -689,14 +676,6 @@ def _normalize_us_state_code(value: Any) -> str:
     return US_STATE_NAME_TO_CODE.get("".join(character for character in raw.lower() if character.isalpha()), "")
 
 
-def _as_pdf_phone(value: Any) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    digits = "".join(character for character in raw if character.isdigit())
-    return digits or raw
-
-
 def _as_pdf_positive_integer(value: Any) -> str:
     if isinstance(value, bool):
         return ""
@@ -706,13 +685,6 @@ def _as_pdf_positive_integer(value: Any) -> str:
         raw = value.strip()
         return raw if raw.isdigit() and int(raw) > 0 else ""
     return ""
-
-
-def _as_three_weight_digits(value: Any) -> str:
-    digits = "".join(character for character in str(value) if character.isdigit())
-    if not digits:
-        return ""
-    return digits.zfill(3)[-3:]
 
 
 def _as_i765_immigration_status(value: Any) -> str:
@@ -748,8 +720,9 @@ def _as_pdf_value(question_id: str, value: Any) -> str:
         return _as_pdf_positive_integer(value)
     if question_id in STATE_QUESTION_IDS:
         return _normalize_us_state_code(value) or str(value).strip()
-    if question_id in PHONE_QUESTION_IDS:
-        return _as_pdf_phone(value)
+    number = number_for_pdf(question_id, value)
+    if number is not None:
+        return number
     if question_id == "i765_eligibility_category" and value == "c9_pending_i485":
         return "c"
     if question_id in DATE_QUESTION_IDS:
@@ -798,7 +771,7 @@ def _add_form_map_fields(
                 continue
             field_names = tuple(selected_fields)
         elif normalized_form_key == "i131" and question_id == "beneficiary_weight_pounds":
-            digits = _as_three_weight_digits(value)
+            digits = weight_digits(value)
             if not digits:
                 continue
             for field_name, digit in zip(field_names, digits, strict=True):
@@ -812,6 +785,8 @@ def _add_form_map_fields(
                 text_values[field_name] = pdf_value
         else:
             pdf_value = _as_pdf_value(question_id, value)
+            if not pdf_value:
+                continue
             for field_name in field_names:
                 text_values[field_name] = pdf_value
         mapped_question_ids.add(question_id)
@@ -871,11 +846,16 @@ def _unmapped_form_questions(
     *,
     answers: dict[str, Any],
     mapped_question_ids: set[str],
+    normalized_form_key: str,
     question_by_id: dict[str, dict[str, Any]],
 ) -> Any:
     unmapped_answered_questions = []
     for question_id, value in sorted(answers.items()):
-        if question_id in mapped_question_ids or question_id in NON_PDF_CONTROL_QUESTIONS or not value_is_answered(value):
+        if question_id in mapped_question_ids or not value_is_answered(value):
+            continue
+        # A control question with boxes on this form still has to match one. A No may have no box of its own.
+        has_boxes = question_id in CHECKBOX_FIELD_MAP[normalized_form_key]
+        if question_id in NON_PDF_CONTROL_QUESTIONS and (not has_boxes or value is False):
             continue
         question = question_by_id.get(question_id, {})
         unmapped_answered_questions.append(
@@ -900,6 +880,9 @@ def build_form_pdf_field_payload(
         answers = {key: value for key, value in answers.items() if key not in I131_TRAVEL_DOCUMENT_DELIVERY_QUESTIONS}
     elif normalized_form_key == "i131" and answers.get("i131_processing_location") == "domestic_address":
         answers = {key: value for key, value in answers.items() if key not in I131_OVERSEAS_PROCESSING_QUESTIONS}
+    elif normalized_form_key == "i765" and answers.get("i765_eligibility_category") == "c9_pending_i485":
+        # Edition 08/21/25 asks Part 2, Item 30 only of (c)(8) applicants.
+        answers = {key: value for key, value in answers.items() if key != "i765_arrested_or_convicted"}
     if normalized_form_key in {"i130", "i130a"}:
         family_payload = (
             build_i130_pdf_field_payload(answers, available_fields)
@@ -996,6 +979,7 @@ def build_form_pdf_field_payload(
     unmapped_answered_questions = _unmapped_form_questions(
         answers=answers,
         mapped_question_ids=mapped_question_ids,
+        normalized_form_key=normalized_form_key,
         question_by_id=question_by_id,
     )
 

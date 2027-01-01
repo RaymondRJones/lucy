@@ -14,9 +14,19 @@ from app.models.entities import (
     UploadedDocument,
     utcnow,
 )
+from app.services.case_facts import value_is_answered
+from app.services.form_ingestion import get_form_state
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.rules.checklist import ChecklistRuleContext, ChecklistRuleEngine
 from app.services.upload_links import satisfied_checklist_codes_for_upload
+
+
+def _case_facts(session: Session, case_id: UUID) -> dict[str, Any]:
+    merged = get_merged_case_intake(session, case_id)
+    if merged.get("wants_i131") is None:
+        # The packet prints a started I-131 unless the user said no, so its checklist item and fee must follow.
+        merged["wants_i131"] = value_is_answered(get_form_state(session, case_id, "i131")["answers"])
+    return derive_case_facts(merged)
 
 
 def _current_upload_counts(session: Session, case_id: UUID) -> dict[str, int]:
@@ -51,8 +61,7 @@ def generate_checklist(session: Session, case_id: UUID) -> tuple[list[CaseCheckl
     if not case:
         raise ValueError("Case not found")
 
-    merged = get_merged_case_intake(session, case_id)
-    facts = derive_case_facts(merged)
+    facts = _case_facts(session, case_id)
     upload_counts = _current_upload_counts(session, case_id)
     existing_items = list(
         session.exec(select(CaseChecklistItem).where(CaseChecklistItem.case_id == case_id))
@@ -121,5 +130,5 @@ def get_checklist(session: Session, case_id: UUID) -> tuple[list[CaseChecklistIt
             .order_by(CaseChecklistItem.sort_order.asc())
         )
     )
-    facts = derive_case_facts(get_merged_case_intake(session, case_id))
+    facts = _case_facts(session, case_id)
     return items, facts

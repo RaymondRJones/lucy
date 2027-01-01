@@ -31,6 +31,7 @@ from app.models.entities import (
     AuditLog,
     CaseChecklistItem,
     CaseRecord,
+    ChecklistProgressStatus,
     Invitation,
     MarriageRecord,
     PersonRecord,
@@ -41,7 +42,6 @@ from app.models.entities import (
 )
 from app.schemas.common import (
     CaseCreateRequest,
-    CaseDeletedRead,
     CaseRead,
     CaseUpdateRequest,
     ChecklistItemRead,
@@ -49,6 +49,7 @@ from app.schemas.common import (
     ChecklistResponse,
     CountryGuidanceRead,
     ExplanationContentRead,
+    FilesDeletedRead,
     FilingValidationCapabilitiesRead,
     FilingValidationRequest,
     FilingValidationResponseRead,
@@ -93,6 +94,7 @@ from app.schemas.common import (
     QAIssueRead,
     QAResultsRead,
     QASummaryRead,
+    UploadConfirmedRead,
     UploadConfirmRequest,
     UploadedDocumentRead,
     UploadRequestCreate,
@@ -144,6 +146,10 @@ from app.services.uploads import create_upload_request, list_case_uploads, save_
 
 router = APIRouter()
 GENERATED_PDF_DIR = settings.generated_dir.resolve()
+REVIEW_FACT_BY_CHECKLIST_CODE = {
+    "review_current_fees": "reviewed_current_fees",
+    "review_form_editions": "reviewed_current_form_editions",
+}
 
 
 def _generated_pdf_download_url(case_id: UUID, path: Path) -> str:
@@ -161,6 +167,10 @@ def _supplemental_form_config_or_404(form_key: str) -> dict[str, Any]:
         return get_supplemental_form_config(form_key)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supported form not found") from exc
+
+
+def _locked_file_error(error: PermissionError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=uploads_service.locked_file_message(error))
 
 
 def _get_case_or_404(session: Session, case_id: UUID) -> CaseRecord:
@@ -240,19 +250,20 @@ def get_case(case_id: UUID, session: Session = Depends(get_session)):
 @router.patch("/cases/{case_id}", response_model=CaseRead)
 def update_case(case_id: UUID, payload: CaseUpdateRequest, session: Session = Depends(get_session)):
     case = _get_case_or_404(session, case_id)
-    for field, value in payload.model_dump(exclude_none=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(case, field, normalize_country(value) if field == "country_of_focus" else value)
     case.updated_at = utcnow()
     session.add(case)
-    log_action(session, case.id, "case.updated", payload.model_dump(exclude_none=True))
+    log_action(session, case.id, "case.updated", changes)
     session.commit()
     session.refresh(case)
     return _serialize_case(session, case)
 
 
-@router.delete("/cases/{case_id}", response_model=CaseDeletedRead)
+@router.delete("/cases/{case_id}", response_model=FilesDeletedRead)
 def remove_case(case_id: UUID, session: Session = Depends(get_session)):
-    return CaseDeletedRead(kept_files=delete_case(session, _get_case_or_404(session, case_id)))
+    return FilesDeletedRead(kept_files=delete_case(session, _get_case_or_404(session, case_id)))
 
 
 @router.delete("/cases/{case_id}/payment-files", response_model=PaymentFilesDeletedRead)
@@ -411,10 +422,20 @@ def update_checklist_item(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Checklist item not found")
     if payload.completion_status is not None:
         item.completion_status = payload.completion_status
+        if item.code in REVIEW_FACT_BY_CHECKLIST_CODE:
+            # Saved as a fact too, because recalculating the checklist sets these items from it.
+            merged = get_merged_case_intake(session, item.case_id)
+            facts = {fact: merged.get(fact) is True for fact in REVIEW_FACT_BY_CHECKLIST_CODE.values()}
+            facts[REVIEW_FACT_BY_CHECKLIST_CODE[item.code]] = (
+                payload.completion_status == ChecklistProgressStatus.complete.value
+            )
+            upsert_intake_step(session, item.case_id, "review_confirmations", facts)
     item.updated_at = utcnow()
     session.add(item)
     log_action(session, item.case_id, "checklist.updated", {"item_id": str(item.id), **payload.model_dump(exclude_none=True)})
     session.commit()
+    if item.code in REVIEW_FACT_BY_CHECKLIST_CODE:
+        refresh_case_review(session, item.case_id)
     session.refresh(item)
     return ChecklistItemRead.model_validate(item)
 
@@ -443,6 +464,11 @@ def upload_binary(
     upload = session.get(UploadedDocument, upload_id)
     if not upload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
+    if upload.upload_status != UploadStatus.requested.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This upload already has a file. Start a new upload to replace it.",
+        )
     max_size = settings.max_upload_size_mb * 1024 * 1024
     if (file.size or 0) > max_size:
         raise HTTPException(
@@ -457,16 +483,15 @@ def upload_binary(
     except UploadLimitError as exc:
         content_type, problem = None, str(exc)
     if content_type is None:
-        if upload.upload_status == UploadStatus.requested.value:
-            # Nothing was stored, so a leftover record would only look like a file.
-            uploads_service.delete_upload(session, upload)
+        # Nothing was stored, so a leftover record would only look like a file.
+        uploads_service.delete_upload(session, upload)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
 
     upload = save_upload_binary(session, upload, content, content_type, file.filename)
     return UploadedDocumentRead.model_validate(upload)
 
 
-@router.post("/uploads/{upload_id}/confirm", response_model=UploadedDocumentRead)
+@router.post("/uploads/{upload_id}/confirm", response_model=UploadConfirmedRead)
 def confirm_upload(
     upload_id: UUID,
     payload: UploadConfirmRequest,
@@ -481,10 +506,10 @@ def confirm_upload(
             detail="Upload binary is still missing. Send the file before confirming.",
         )
 
-    upload = uploads_service.confirm_upload(session, upload, payload)
+    kept_files = uploads_service.confirm_upload(session, upload, payload)
     refresh_case_review(session, upload.case_id)
     session.refresh(upload)
-    return UploadedDocumentRead.model_validate(upload)
+    return UploadConfirmedRead.model_validate(upload).model_copy(update={"kept_files": kept_files})
 
 
 @router.get("/cases/{case_id}/uploads", response_model=list[UploadedDocumentRead])
@@ -493,14 +518,15 @@ def list_uploads(case_id: UUID, session: Session = Depends(get_session)):
     return [UploadedDocumentRead.model_validate(upload) for upload in list_case_uploads(session, case_id)]
 
 
-@router.delete("/uploads/{upload_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/uploads/{upload_id}", response_model=FilesDeletedRead)
 def delete_upload(upload_id: UUID, session: Session = Depends(get_session)):
     upload = session.get(UploadedDocument, upload_id)
     if not upload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
     case_id = upload.case_id
-    uploads_service.delete_upload(session, upload)
+    kept_files = uploads_service.delete_upload(session, upload)
     refresh_case_review(session, case_id)
+    return FilesDeletedRead(kept_files=kept_files)
 
 
 @router.post("/cases/{case_id}/qa/run", response_model=QAResultsRead)
@@ -589,6 +615,8 @@ def generate_case_g1450_pdfs(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
     log_action(
         session,
         case_id,
@@ -638,6 +666,8 @@ def generate_case_g1650_pdfs(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
     log_action(
         session,
         case_id,
@@ -793,6 +823,8 @@ def generate_case_i485_pdf(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
     log_action(
         session,
         case_id,
@@ -922,6 +954,8 @@ def generate_case_form_pdf(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
     log_action(
         session,
         case_id,
@@ -988,6 +1022,8 @@ def generate_case_packet_pdf(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
 
     log_action(
         session,
@@ -1015,6 +1051,7 @@ def generate_case_packet_pdf(
         included_documents=result.included_documents,
         skipped_documents=result.skipped_documents,
         warnings=result.warnings,
+        missing_form_labels=result.missing_form_labels,
         mailing_recommendation=result.mailing_recommendation,
     )
 

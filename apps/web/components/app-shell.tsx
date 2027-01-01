@@ -7,7 +7,7 @@ import { CaseSelector } from "@/components/case-selector";
 import { Badge, cx } from "@/components/ui";
 import { deleteCase, getCase, getChecklist, getPrescreenState, listUploads } from "@/lib/api";
 import { DONE_STATUSES, evidenceAttachment } from "@/lib/evidence";
-import { loadFormStatuses } from "@/lib/form-status";
+import { loadFormStatuses, useFormStatusVersion, type FormStatuses } from "@/lib/form-status";
 import { clearSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import type { CaseSummary } from "@/lib/types";
 
@@ -63,6 +63,7 @@ export function AppShell({
 
   const [statuses, setStatuses] = useState<{ caseId: string; value: StepStatuses } | null>(null);
   const [caseLoadFailed, setCaseLoadFailed] = useState<string | null>(null);
+  const statusVersion = useFormStatusVersion();
 
   // Loads the case name for pages that only know the ID, and step marks from saved case state.
   useEffect(() => {
@@ -75,7 +76,7 @@ export function AppShell({
       getPrescreenState(caseId).catch(() => null),
       getChecklist(caseId).catch(() => null),
       listUploads(caseId).catch(() => []),
-      loadFormStatuses(caseId).catch(() => ({})),
+      loadFormStatuses(caseId).catch((): FormStatuses => ({})),
     ])
       .then(([loaded, prescreen, checklist, uploads, forms]) => {
         if (cancelled) {
@@ -91,7 +92,7 @@ export function AppShell({
         }
         const formEntries = Object.values(forms);
         const formsMissing = formEntries.reduce((sum, form) => sum + (form?.missing ?? 0), 0);
-        if (formEntries.length && !formsMissing) {
+        if (formEntries.length && formEntries.every((form) => form?.missing === 0)) {
           value.forms = { state: "done", note: "every form has its required answers" };
         } else if (formsMissing) {
           value.forms = { state: "progress", note: `${formsMissing} required ${formsMissing === 1 ? "answer" : "answers"} left` };
@@ -121,7 +122,7 @@ export function AppShell({
     return () => {
       cancelled = true;
     };
-  }, [caseId]);
+  }, [caseId, statusVersion]);
   const stepStatuses = statuses && statuses.caseId === caseId ? statuses.value : {};
 
   const fallback = fetchedCase && fetchedCase.id === caseId ? fetchedCase : null;
@@ -182,7 +183,7 @@ function StepMarker({ index, isActive, isPast, status }: { index: number; isActi
   );
 }
 
-function switchToCase(nextCase: CaseSummary) {
+export function switchToCase(nextCase: CaseSummary) {
   rememberCaseId(nextCase.id);
   const url = new URL(window.location.href);
   url.searchParams.set("caseId", nextCase.id);

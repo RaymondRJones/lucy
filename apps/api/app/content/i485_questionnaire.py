@@ -165,7 +165,7 @@ I485_HELP_OVERRIDES: dict[str, tuple[str, str]] = {
     ),
     "beneficiary_class_of_admission": (
         "Use the Class of Admission (COA) code from the most recent I-94 or parole record, such as B-2.",
-        "This should match the code shown on the I-94 used for the most recent entry or status change. The dropdown includes common choices to avoid typos, but the source record is the authority.",
+        "This should match the code shown on the I-94 used for the most recent entry or status change. If the class is not in the list, choose Other and type it exactly as the record shows it. Leave this blank only if the applicant last entered without admission or parole.",
     ),
     "beneficiary_i94_number": (
         "Enter the most recent I-94 arrival/departure number.",
@@ -177,7 +177,7 @@ I485_HELP_OVERRIDES: dict[str, tuple[str, str]] = {
     ),
     "beneficiary_status_expires_on": (
         "Use the authorized stay expiration shown on the most recent I-94.",
-        "Some applicants, such as certain students, may see D/S instead of a date. If the form cannot accept that directly, preserve the issue for review notes rather than forcing an invented date.",
+        "Some applicants, such as certain students, may see D/S instead of a date. Choose D/S instead of a date and Lucy prints D/S in the box, as the form asks.",
     ),
     "beneficiary_current_immigration_status": (
         "Describe the applicant's current status if it differs from the status at last arrival.",
@@ -185,7 +185,7 @@ I485_HELP_OVERRIDES: dict[str, tuple[str, str]] = {
     ),
     "beneficiary_current_status_expires_on": (
         "Use the expiration date for the applicant's current status, if there is one.",
-        "If the current status came from a later change or extension, use that latest record. Some categories do not show a normal expiration date.",
+        "If the current status came from a later change or extension, use that latest record. If that record shows D/S (duration of status), choose D/S instead of a date.",
     ),
     "beneficiary_alien_crewman_visa": (
         "Answer whether the applicant was ever issued a crewman visa.",
@@ -452,6 +452,8 @@ def _lower_first(text: str) -> str:
     stripped = text.strip()
     if not stripped:
         return stripped
+    if not stripped[1:2].islower():  # An acronym, such as USCIS or U.S.
+        return stripped
     return f"{stripped[:1].lower()}{stripped[1:]}"
 
 
@@ -611,6 +613,8 @@ def q(
     entry_fields: list[dict[str, Any]] | None = None,
     form_entry_limit: int | None = None,
     overflow_pdf_ref: str | None = None,
+    allow_other: bool = False,
+    alternate_value: str | None = None,
 ) -> dict[str, Any]:
     explanation = build_i485_help(
         question_id,
@@ -635,6 +639,8 @@ def q(
         "entry_fields": entry_fields or [],
         "form_entry_limit": form_entry_limit,
         "overflow_pdf_ref": overflow_pdf_ref,
+        "allow_other": allow_other,
+        "alternate_value": alternate_value,
         **explanation,
     }
 
@@ -921,37 +927,37 @@ I485_QUESTIONNAIRE: list[dict[str, Any]] = [
     {
         "id": "page_02_birth_citizenship",
         "title": "Birth, Citizenship, and Travel Document",
-        "pdf_part": "Part 1, Items 6-9",
+        "pdf_part": "Part 1, Items 6-10",
         "local_pdf_pages": [2],
         "questions": [
             q("beneficiary_sex", "Sex marked on the form", "select", pdf_ref="Part 1, Item 6", db_path="intake.beneficiary_sex", options=[{"value": "female", "label": "Female"}, {"value": "male", "label": "Male"}]),
             q("beneficiary_city_of_birth", "City or town of birth", "text", pdf_ref="Part 1, Item 7", db_path="intake.beneficiary_city_of_birth"),
             q("beneficiary_country_of_birth", "Country of birth", "country", pdf_ref="Part 1, Item 7", db_path="intake.beneficiary_country_of_birth"),
             q("beneficiary_country_of_citizenship", "Country of citizenship or nationality", "country", pdf_ref="Part 1, Item 8", db_path="intake.beneficiary_country_of_citizenship"),
-            q("beneficiary_uscis_online_account_number", "USCIS online account number, if any", "text", required=False, pdf_ref="Part 1, Item 8"),
-            q("beneficiary_passport_number", "Passport or travel document number used at last arrival", "text", pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_passport_number"),
-            q("beneficiary_passport_expiration", "Passport or travel document expiration date", "date", pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_passport_expiration"),
-            q("beneficiary_passport_country", "Country that issued the passport or travel document", "country", pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_passport_country"),
-            q("beneficiary_visa_number", "Nonimmigrant visa number used during most recent arrival", "text", required=False, pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_visa_number"),
-            q("beneficiary_visa_issued_on", "Date the nonimmigrant visa was issued", "date", required=False, pdf_ref="Part 1, Item 9"),
+            q("beneficiary_uscis_online_account_number", "USCIS online account number, if any", "text", required=False, pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_uscis_online_account_number"),
+            q("beneficiary_passport_number", "Passport or travel document number used at last arrival", "text", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_passport_number"),
+            q("beneficiary_passport_expiration", "Passport or travel document expiration date", "date", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_passport_expiration"),
+            q("beneficiary_passport_country", "Country that issued the passport or travel document", "country", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_passport_country"),
+            q("beneficiary_visa_number", "Nonimmigrant visa number used during most recent arrival", "text", required=False, pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_visa_number"),
+            q("beneficiary_visa_issued_on", "Date the nonimmigrant visa was issued", "date", required=False, pdf_ref="Part 1, Item 10"),
         ],
     },
     {
         "id": "page_03_arrival_i94",
         "title": "Last Arrival and I-94",
-        "pdf_part": "Part 1, Items 9-17",
+        "pdf_part": "Part 1, Items 10-17",
         "local_pdf_pages": [2, 3],
         "questions": [
-            q("beneficiary_last_arrival_city", "City or town of last arrival into the United States", "text", pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_last_arrival_city"),
-            q("beneficiary_last_arrival_state", "State of last arrival into the United States", "select", required=False, pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_last_arrival_state", options=US_STATE_OPTIONS),
-            q("beneficiary_last_arrival_date", "Date of last arrival", "date", pdf_ref="Part 1, Item 9", db_path="intake.beneficiary_last_arrival_date"),
-            q("beneficiary_last_arrival_type", "How did the applicant last arrive?", "select", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_last_arrival_type", ideal_answer="admitted", risk_when="without_admission", risk_code="unlawful_entry", options=[{"value": "admitted", "label": "Inspected and admitted"}, {"value": "paroled", "label": "Inspected and paroled"}, {"value": "without_admission", "label": "Without admission or parole"}, {"value": "other", "label": "Other"}]),
-            q("beneficiary_class_of_admission", "Class of Admission (COA) at last arrival, such as B-2", "select", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_class_of_admission", options=CLASS_OF_ADMISSION_OPTIONS),
-            q("beneficiary_i94_number", "Most recent I-94 number", "text", pdf_ref="Part 1, Item 12", db_path="intake.beneficiary_i94_number"),
+            q("beneficiary_last_arrival_city", "City or town of last arrival into the United States", "text", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_last_arrival_city"),
+            q("beneficiary_last_arrival_state", "State of last arrival into the United States", "select", required=False, pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_last_arrival_state", options=US_STATE_OPTIONS),
+            q("beneficiary_last_arrival_date", "Date of last arrival", "date", pdf_ref="Part 1, Item 10", db_path="intake.beneficiary_last_arrival_date"),
+            q("beneficiary_last_arrival_type", "How did the applicant last arrive?", "select", pdf_ref="Part 1, Item 11", db_path="intake.beneficiary_last_arrival_type", ideal_answer="admitted", risk_when="without_admission", risk_code="unlawful_entry", options=[{"value": "admitted", "label": "Inspected and admitted"}, {"value": "paroled", "label": "Inspected and paroled"}, {"value": "without_admission", "label": "Without admission or parole"}, {"value": "other", "label": "Other"}]),
+            q("beneficiary_class_of_admission", "Class of Admission (COA) at last arrival, such as B-2", "select", required=False, pdf_ref="Part 1, Item 12", db_path="intake.beneficiary_class_of_admission", options=CLASS_OF_ADMISSION_OPTIONS, allow_other=True),
+            q("beneficiary_i94_number", "Most recent I-94 number", "text", required=False, pdf_ref="Part 1, Item 12", db_path="intake.beneficiary_i94_number"),
             q("beneficiary_last_arrival_first_us_presence", "Was the last arrival the applicant's first time physically present in the United States?", "boolean", pdf_ref="Part 1, Item 13", db_path="intake.beneficiary_last_arrival_first_us_presence"),
-            q("beneficiary_status_expires_on", "Expiration date of authorized stay on I-94", "date", required=False, pdf_ref="Part 1, Item 12", db_path="intake.beneficiary_status_expires_on"),
+            q("beneficiary_status_expires_on", "Expiration date of authorized stay on I-94", "date", required=False, pdf_ref="Part 1, Item 12", db_path="intake.beneficiary_status_expires_on", alternate_value="D/S"),
             q("beneficiary_current_immigration_status", "Current immigration status", "text", pdf_ref="Part 1, Item 14", db_path="intake.beneficiary_current_immigration_status"),
-            q("beneficiary_current_status_expires_on", "Expiration date of current immigration status", "date", required=False, pdf_ref="Part 1, Item 15", db_path="intake.beneficiary_current_status_expires_on"),
+            q("beneficiary_current_status_expires_on", "Expiration date of current immigration status", "date", required=False, pdf_ref="Part 1, Item 15", db_path="intake.beneficiary_current_status_expires_on", alternate_value="D/S"),
             q("beneficiary_alien_crewman_visa", "Has the applicant ever been issued an alien crewman visa?", "boolean", pdf_ref="Part 1, Item 16", ideal_answer=False, risk_when=True, risk_code="crewman_history"),
             q("beneficiary_joined_vessel_or_aircraft", "Did the applicant last arrive to join a vessel/aircraft as crew?", "boolean", pdf_ref="Part 1, Item 17", ideal_answer=False, risk_when=True, risk_code="crewman_history"),
         ],
@@ -1043,7 +1049,7 @@ I485_QUESTIONNAIRE: list[dict[str, Any]] = [
                 entry_fields=EMPLOYMENT_HISTORY_FIELDS,
                 form_entry_limit=1,
                 overflow_pdf_ref="Part 14, Additional Information",
-                help_text="USCIS asks for all employment, school, self-employment, unemployment, and retirement history for the last 5 years. Enter the current U.S. status first. For the happy path, use Activity type Unemployment, Occupation or status Unemployed, and Financial support source Husband.",
+                help_text="USCIS asks for all employment, school, self-employment, unemployment, and retirement history for the last 5 years. Enter the current U.S. status first.",
             ),
             q(
                 "beneficiary_foreign_employer_or_school",
@@ -1054,7 +1060,7 @@ I485_QUESTIONNAIRE: list[dict[str, Any]] = [
                 db_path="intake.beneficiary_foreign_employer_or_school",
                 entry_fields=FOREIGN_EMPLOYMENT_FIELDS,
                 form_entry_limit=1,
-                help_text="Use this for the most recent foreign employer or school if it is not already the current U.S. entry above. For this sample, this is where the Colombia university/school entry belongs.",
+                help_text="Use this for the most recent foreign employer or school if it is not already the current U.S. entry above.",
             ),
         ],
     },
@@ -1257,7 +1263,7 @@ I485_QUESTIONNAIRE: list[dict[str, Any]] = [
         "pdf_part": "Part 9, Items 57-64",
         "local_pdf_pages": [19, 20],
         "questions": [
-            q("household_size", "Household size counted in Items 58-60", "number", pdf_ref="Part 9, Item 57", db_path="intake.household_size"),
+            q("household_size", "Household size counted in Items 58-60", "number", pdf_ref="Part 9, Item 57", db_path="intake.public_charge_household_size"),
             q("public_charge_family_status", "Family status in your own words", "textarea", required=False, pdf_ref="Part 9, Item 57"),
             q("annual_household_income_band", "Annual household income band", "select", pdf_ref="Part 9, Item 58", db_path="intake.annual_household_income_band", options=[{"value": "0_27000", "label": "$0-$27,000"}, {"value": "27001_52000", "label": "$27,001-$52,000"}, {"value": "52001_85000", "label": "$52,001-$85,000"}, {"value": "85001_141000", "label": "$85,001-$141,000"}, {"value": "over_141000", "label": "Over $141,000"}]),
             q("household_assets_band", "Total household assets band", "select", pdf_ref="Part 9, Item 59", options=[{"value": "0_18400", "label": "$0-$18,400"}, {"value": "18401_136000", "label": "$18,401-$136,000"}, {"value": "136001_321400", "label": "$136,001-$321,400"}, {"value": "321401_707100", "label": "$321,401-$707,100"}, {"value": "over_707100", "label": "Over $707,100"}]),
@@ -1318,7 +1324,7 @@ I485_QUESTIONNAIRE: list[dict[str, Any]] = [
             ),
             q("status_before_evading_service", "If yes to Item 83, the nationality or immigration status immediately before leaving (for example, U.S. citizen or national, lawful permanent resident, nonimmigrant, parolee)", "text", required=False, pdf_ref="Part 9, Item 84"),
             q("beneficiary_phone", "Applicant daytime or mobile phone number", "text", pdf_ref="Part 10, Items 1-2", db_path="intake.beneficiary_phone"),
-            q("beneficiary_mobile_phone", "Applicant mobile phone number, if any", "text", required=False, pdf_ref="Part 10, Item 2"),
+            q("beneficiary_mobile_phone", "Applicant mobile phone number, if any", "text", required=False, pdf_ref="Part 10, Item 2", db_path="intake.beneficiary_mobile_phone"),
             q("beneficiary_email", "Applicant email address", "text", pdf_ref="Part 10, Item 3", db_path="intake.beneficiary_email"),
             q("applicant_reviewed_certification", "Applicant has reviewed the certification and understands signature must be original before filing", "boolean", pdf_ref="Part 10, Item 4", ideal_answer=True, risk_when=False, risk_code="signature_not_confirmed"),
             q("interpreter_used", "Was an interpreter used?", "boolean", required=False, pdf_ref="Part 11"),

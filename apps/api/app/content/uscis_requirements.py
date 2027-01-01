@@ -90,6 +90,13 @@ USCIS_REQUIREMENTS = [
                 "Examples on the USCIS I-130 page include a U.S. birth certificate, unexpired U.S. passport, naturalization or citizenship certificate, CRBA, or green card evidence for an LPR petitioner.",
             ),
             _evidence(
+                "petitioner_passport_photos",
+                "Petitioner passport-style photos",
+                "required",
+                "identity_document",
+                "The USCIS Form I-130 checklist lists 2 passport-style photographs (verified 2027-01-01, https://www.uscis.gov/i-130).",
+            ),
+            _evidence(
                 "marriage_certificate",
                 "Marriage certificate",
                 "required",

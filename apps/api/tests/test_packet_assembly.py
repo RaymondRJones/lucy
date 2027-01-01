@@ -300,9 +300,12 @@ def test_packet_assembly_normalizes_upload_when_pypdf_cannot_merge(tmp_path, mon
             raise ValueError("encrypted stream could not be copied")
         return real_append_pdf_pages(writer, path)
 
-    def normalize_upload(source_path, output_dir, upload_id):
-        normalized_path = output_dir / f"{upload_id}-normalized.pdf"
+    repaired_copies = []
+
+    def normalize_upload(source_path, output_dir):
+        normalized_path = output_dir / "normalized.pdf"
         write_one_page_pdf(normalized_path)
+        repaired_copies.append(normalized_path)
         return normalized_path
 
     monkeypatch.setattr(packet_assembly, "_append_pdf_pages", fail_original_upload_once)
@@ -322,6 +325,7 @@ def test_packet_assembly_normalizes_upload_when_pypdf_cannot_merge(tmp_path, mon
     ]
     assert not result.skipped_documents
     assert len(PdfReader(result.output_path).pages) == 1
+    assert [path.exists() for path in repaired_copies] == [False]
 
 
 def test_packet_form_sequence_respects_optional_work_and_travel_forms():
@@ -341,9 +345,19 @@ def test_packet_form_sequence_respects_optional_work_and_travel_forms():
         },
     )
 
-    facts = derive_case_facts(get_merged_case_intake(session, case.id))
+    def form_sequence() -> list[str]:
+        values = get_merged_case_intake(session, case.id)
+        return _packet_form_sequence(session, case.id, values, derive_case_facts(values))
 
-    assert _packet_form_sequence(session, case.id, facts) == ["g1145", "i485", "i864"]
+    for form_key in ("i765", "i131"):
+        upsert_intake_step(
+            session, case.id, f"form_ingestion:{form_key}:page", {"answers": {"beneficiary_last_name": "Garcia"}}
+        )
+    # No wins over answers saved on the form's own pages.
+    assert form_sequence() == ["g1145", "i485", "i864"]
+
+    upsert_intake_step(session, case.id, "baseline", {"beneficiary_location": "usa"})
+    assert form_sequence() == ["g1145", "i485", "i864", "i765", "i131"]
 
     upsert_intake_step(
         session,
@@ -358,15 +372,57 @@ def test_packet_form_sequence_respects_optional_work_and_travel_forms():
             "wants_i131": True,
         },
     )
-    facts = derive_case_facts(get_merged_case_intake(session, case.id))
 
-    assert _packet_form_sequence(session, case.id, facts) == [
-        "g1145",
-        "i485",
-        "i864",
-        "i765",
-        "i131",
+    assert form_sequence() == ["g1145", "i485", "i864", "i765", "i131"]
+
+
+def test_a_declined_form_upload_is_left_out_and_an_old_mailing_address_heads_the_letter(tmp_path, monkeypatch):
+    session = make_session()
+    case = create_case(session)
+    monkeypatch.setattr(settings, "upload_dir", tmp_path)
+    upsert_intake_step(
+        session,
+        case.id,
+        "baseline",
+        {
+            "wants_i765": False,
+            "beneficiary_current_address_line1": "10 Main St",
+        },
+    )
+    # Cases saved before mailing facts existed keep this address only on the I-485 page.
+    upsert_intake_step(session, case.id, "i485_projection", {"beneficiary_mailing_same_as_physical": False})
+    upsert_intake_step(
+        session,
+        case.id,
+        "i485_ingestion:page_03_address_history",
+        {
+            "answers": {
+                "beneficiary_mailing_same_as_physical": False,
+                "beneficiary_mailing_address": {"line1": "PO Box 500", "city": "Oakland"},
+            }
+        },
+    )
+    add_checklist_item(session, case, "form_i765")
+    add_confirmed_upload(session, case, tmp_path, "form_i765", datetime.now(UTC))
+    session.commit()
+
+    result = assemble_packet_pdf(
+        session=session, case_id=case.id, state_code="CA", output_dir=tmp_path / "generated"
+    )
+
+    assert "form_i765" not in {document["checklist_item_code"] for document in result.included_documents}
+    reasons = [
+        document["reason"] for document in result.skipped_documents if document["checklist_item_code"] == "form_i765"
+        and document["source_type"] == "upload"
     ]
+    assert reasons == [packet_assembly.DECLINED_FORM_SKIP_REASON]
+    assert not any(warning.startswith("Form I-765") for warning in result.warnings)
+    letter = next(
+        document for document in result.included_documents if document["source_type"] == "generated_cover_letter"
+    )
+    heading = PdfReader(letter["path"]).pages[0].extract_text()
+    assert "PO Box 500" in heading
+    assert "10 Main St" not in heading
 
 
 def test_packet_assembly_orders_i485_uploads_and_excludes_i130_materials(tmp_path, monkeypatch):
@@ -481,7 +537,8 @@ def test_packet_assembly_does_not_reuse_stale_generated_payment_pdfs(tmp_path):
     assert all("No fresh G-1450 or G-1650 was generated" in document["reason"] for document in result.skipped_documents)
 
 
-def test_packet_assembly_includes_uploaded_g1450_payment_pdf(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selected_codes", [None, ["form_i485"]])
+def test_packet_assembly_includes_uploaded_g1450_payment_pdf(tmp_path, monkeypatch, selected_codes):
     session = make_session()
     case = create_case(session)
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
@@ -503,9 +560,11 @@ def test_packet_assembly_includes_uploaded_g1450_payment_pdf(tmp_path, monkeypat
         state_code="CA",
         carrier="usps",
         include_generated_forms=True,
+        selected_payment_checklist_codes=selected_codes,
         output_dir=tmp_path / "generated",
     )
 
+    assert not any("no payment form yet" in warning for warning in result.warnings)
     assert result.included_documents[0]["section"] == "Payment"
     assert result.included_documents[0]["source_type"] == "upload"
     assert result.included_documents[0]["checklist_item_code"] == "payment_g1450"
@@ -722,7 +781,7 @@ def test_packet_assembly_manifest_indexes_cover_letter_and_outline_source(tmp_pa
             "credit_card_type": "Visa",
             "credit_card_number": "4111111111111111",
             "expiration_month": "8",
-            "expiration_year": "2028",
+            "expiration_year": "2090",
             "security_code": "123",
             "billing_address": {
                 "street_1": "123 Example St",
@@ -823,6 +882,7 @@ def test_expected_form_generation_failure_is_reported_as_skipped(monkeypatch) ->
     skipped = _append_generated_form_with_error(monkeypatch, ValueError("I-485 PDF template not found"))
 
     assert skipped[0]["reason"] == "I-485 PDF template not found"
+    assert skipped[0]["label"] == "Form I-485"
 
 
 def test_code_bug_in_form_generation_fails_instead_of_omitting_the_form(monkeypatch) -> None:

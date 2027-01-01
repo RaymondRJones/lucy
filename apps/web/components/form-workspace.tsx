@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { CaseSelector } from "@/components/case-selector";
 import { Badge, Notice, ProgressBar, buttonClass, cardClass, cx } from "@/components/ui";
-import { loadFormStatuses, type FormStatuses } from "@/lib/form-status";
+import { loadFormStatuses, useFormStatusVersion, type FormStatus, type FormStatuses } from "@/lib/form-status";
 import { packetFormHref, type PacketFormFlowOption } from "@/lib/packet-form-flow";
 import type { CaseSummary } from "@/lib/types";
 
@@ -19,6 +19,7 @@ export function FormTabs({
   caseId?: string | null;
 }) {
   const [statuses, setStatuses] = useState<{ caseId: string; value: FormStatuses } | null>(null);
+  const statusVersion = useFormStatusVersion();
   useEffect(() => {
     if (!caseId) {
       return;
@@ -34,12 +35,12 @@ export function FormTabs({
     return () => {
       cancelled = true;
     };
-  }, [caseId]);
+  }, [caseId, statusVersion]);
   const formStatuses = statuses && statuses.caseId === caseId ? statuses.value : {};
 
   function statusText(formKey: PacketFormFlowOption["formKey"]) {
     const status = formStatuses[formKey];
-    if (!status) {
+    if (!status || status.missing === null) {
       return "";
     }
     return status.missing ? ` (${status.missing} left)` : " (done)";
@@ -90,8 +91,8 @@ export function FormTabs({
   );
 }
 
-function FormStatusMark({ status }: { status?: { missing: number } }) {
-  if (!status) {
+function FormStatusMark({ status }: { status?: FormStatus }) {
+  if (!status || status.missing === null) {
     return null;
   }
   if (status.missing) {
@@ -522,16 +523,21 @@ export function GeneratedPdfNotice({
   fieldCount,
   mappedCount,
   ready,
+  warnings,
+  unprintedAnswers,
 }: {
   path: string;
   href: string;
   fieldCount: number;
   mappedCount: number;
   ready: boolean;
+  warnings: string[];
+  unprintedAnswers: string[];
 }) {
+  const problems = [...warnings, ...unprintedAnswers.map((label) => `Not printed on the form: ${label}`)];
   return (
     <Notice
-      tone="success"
+      tone={problems.length ? "warning" : "success"}
       title="Draft PDF ready"
       actions={
         <a href={href} target="_blank" rel="noreferrer" className={buttonClass("primary", "sm")}>
@@ -543,6 +549,13 @@ export function GeneratedPdfNotice({
         Filled {fieldCount} form fields from {mappedCount} answers.
         {ready ? "" : " Some required answers are still missing, so review this draft carefully."}
       </p>
+      {problems.length ? (
+        <ul className="mt-1 list-disc space-y-1 pl-5">
+          {problems.map((problem) => (
+            <li key={problem}>{problem}</li>
+          ))}
+        </ul>
+      ) : null}
       <p className="mt-1 break-all text-xs text-muted">{path}</p>
     </Notice>
   );

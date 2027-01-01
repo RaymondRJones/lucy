@@ -38,6 +38,12 @@ def remove_files(paths: list[Path]) -> list[str]:
     return kept
 
 
+def locked_file_message(error: PermissionError) -> str:
+    """Returns what to do about a file that could not be written because another program has it open."""
+    name = Path(error.filename).name if error.filename else "A file"
+    return f"{name} is open in another program. Close it, for example in your PDF viewer, and try again."
+
+
 def _safe_filename(name: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]", "-", name)
     if len(name) <= MAX_STORED_NAME_LENGTH:
@@ -98,8 +104,8 @@ def save_upload_binary(
     return upload
 
 
-def confirm_upload(session: Session, upload: UploadedDocument, payload: UploadConfirmRequest) -> UploadedDocument:
-    """Applies the user's review details and marks the upload as confirmed."""
+def confirm_upload(session: Session, upload: UploadedDocument, payload: UploadConfirmRequest) -> list[str]:
+    """Applies the user's review details and confirms the upload. Returns replaced files that could not be deleted."""
     if payload.document_type is not None:
         upload.document_type = payload.document_type
     if payload.document_language is not None:
@@ -127,9 +133,7 @@ def confirm_upload(session: Session, upload: UploadedDocument, payload: UploadCo
     session.add(upload)
     log_action(session, upload.case_id, "upload.confirmed", {"upload_id": str(upload.id)})
     session.commit()
-    remove_files(unused_files)
-    session.refresh(upload)
-    return upload
+    return remove_files(unused_files)
 
 
 def list_case_uploads(session: Session, case_id: UUID) -> list[UploadedDocument]:
@@ -153,14 +157,18 @@ def _delete_records(session: Session, uploads: list[UploadedDocument]) -> list[P
         sharing = session.exec(select(UploadedDocument).where(UploadedDocument.stored_filename == upload.stored_filename))
         if path and all(other.id in removed_ids for other in sharing):
             paths.append(path)
+        # Earlier versions of Lucy kept a repaired copy of some PDFs.
+        repaired = settings.generated_dir / "normalized_uploads" / f"{upload.id}-normalized.pdf"
+        if repaired.exists():
+            paths.append(repaired)
         log_action(session, upload.case_id, "upload.deleted", {"upload_id": str(upload.id)})
     for upload in uploads:
         session.delete(upload)
     return paths
 
 
-def delete_upload(session: Session, upload: UploadedDocument) -> None:
-    """Deletes the upload's record and its stored file, if any."""
+def delete_upload(session: Session, upload: UploadedDocument) -> list[str]:
+    """Deletes the upload's record and its stored file, if any. Returns the files that could not be deleted."""
     unused_files = _delete_records(session, [upload])
     session.commit()
-    remove_files(unused_files)
+    return remove_files(unused_files)

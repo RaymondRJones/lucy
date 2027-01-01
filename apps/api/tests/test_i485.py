@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
+from app.content.admission_classes import normalize_class_of_admission
 from app.content.i485_questionnaire import I485_PART_GUIDANCE, I485_QUESTIONNAIRE, I485_VERIFIED_ON, all_i485_questions
 from app.content.i485_sample import build_sample_i485_answers
 from app.models.entities import CaseRecord, IntakeResponse, UploadedDocument
@@ -14,6 +15,7 @@ from app.services.i485 import (
     build_i485_answer_proposals_from_case_data,
     build_i485_form_fill_preview,
     build_i485_intake_projection,
+    conditional_required_i485_question_ids,
     evaluate_i485_answers,
     import_i485_answers_from_case_data,
     import_i485_answers_from_upload,
@@ -149,7 +151,8 @@ def test_i485_projection_maps_to_existing_intake_fields():
 
     assert projection["beneficiary_first_name"] == "Avery"
     assert projection["beneficiary_entered_us_legally"] is True
-    assert projection["first_marriage_for_both"] is True
+    # One spouse's count says nothing about the other's.
+    assert "first_marriage_for_both" not in projection
     assert projection["beneficiary_current_address_city"] == "Oakland"
     assert projection["beneficiary_current_address_postal_code"] == "94612"
     assert projection["beneficiary_current_address_since"] == "2025-04-15"
@@ -407,7 +410,6 @@ def test_i485_pdf_payload_maps_unemployment_support_and_separate_foreign_school(
                     "to": "",
                 }
             ],
-            "beneficiary_country_of_birth": "Colombia",
             "beneficiary_foreign_employer_or_school": [
                 {
                     "name": "Universidad Nacional de Colombia",
@@ -416,7 +418,7 @@ def test_i485_pdf_payload_maps_unemployment_support_and_separate_foreign_school(
                     "city": "Manizales",
                     "province": "Caldas",
                     "postal_code": "170003",
-                    "country": "",
+                    "country": "Colombia",
                     "from": "2019-05-01",
                     "to": "2025-06-15",
                 }
@@ -450,7 +452,7 @@ def test_i485_pdf_generation_reports_missing_template():
         raise AssertionError("Expected missing template error")
 
 
-def test_sample_i485_answers_are_ready_for_pdf_payload():
+def test_sample_i485_answers_are_ready_for_pdf_payload(tmp_path: Path):
     template_path = Path("blank-immigration-documents/i-485.pdf")
     if not template_path.exists():
         pytest.skip("Local editable I-485 template is not present.")
@@ -459,7 +461,7 @@ def test_sample_i485_answers_are_ready_for_pdf_payload():
         case_id=UUID("00000000-0000-0000-0000-000000000485"),
         answers=answers,
         template_path=template_path,
-        output_path=Path("/tmp/sample-i485-test-output.pdf"),
+        output_path=tmp_path / "i485.pdf",
         allow_incomplete=False,
     )
 
@@ -535,6 +537,11 @@ def test_i485_import_from_upload_maps_pdf_fields_to_reviewable_answers():
             "beneficiary_prior_address_history": [{"city": "Sunnyvale"}],
             "petitioner_first_name": "Jordan",
             "petitioner_last_name": "Petitioner",
+            "petitioner_country_of_birth": "CO",
+            "petitioner_current_address_line1": "22 Elm St",
+            "petitioner_current_city": "Austin",
+            "petitioner_current_state": "TX",
+            "petitioner_current_zip": "78701",
             "marriage_date": "2024-05-15",
         },
     )
@@ -550,13 +557,16 @@ def test_i485_import_from_upload_maps_pdf_fields_to_reviewable_answers():
 
     assert result["imported_count"] >= 8
     assert answers["beneficiary_first_name"] == "Avery"
-    assert answers["beneficiary_last_arrival_type"] == "admitted"
+    # A legal entry can be an admission or a parole, so the applicant still has to say which.
+    assert "beneficiary_last_arrival_type" not in answers
+    assert answers["petitioner_country_of_birth"] == "Colombia"
+    assert answers["petitioner_current_address"] == {"line1": "22 Elm St", "city": "Austin", "state": "TX", "zip": "78701"}
     assert answers["beneficiary_marriage_count"] == 1
     assert answers["beneficiary_current_address_five_years"] is False
     assert sources["beneficiary_i94_number"]["source_type"] == "pdf_upload"
     assert sources["beneficiary_i94_number"]["confidence"] == 0.86
     assert merged["beneficiary_first_name"] == "Avery"
-    assert merged["beneficiary_entered_us_legally"] is True
+    assert merged["petitioner_country_of_birth"] == "Colombia"
 
 
 def test_i485_import_from_upload_preserves_user_answers_by_default():
@@ -668,3 +678,123 @@ def test_i485_form_fill_preview_blocks_dangerous_answers():
     assert preview["generation_status"] == "blocked_by_risk"
     assert preview["blocking_flag_count"] == 1
     assert preview["blocking_flags"][0]["code"] == "criminal_history"
+
+
+def test_i485_arrival_questions_cite_the_items_printed_on_the_form():
+    refs = {question["id"]: question["pdf_ref"] for question in all_i485_questions()}
+
+    assert refs["beneficiary_uscis_online_account_number"] == "Part 1, Item 9"
+    assert refs["beneficiary_passport_number"] == refs["beneficiary_last_arrival_date"] == "Part 1, Item 10"
+    assert refs["beneficiary_last_arrival_type"] == "Part 1, Item 11"
+    assert refs["beneficiary_class_of_admission"] == refs["beneficiary_i94_number"] == "Part 1, Item 12"
+
+
+def test_i485_help_keeps_acronyms_in_capitals():
+    for question in all_i485_questions():
+        assert not {"u.S.", "uSCIS", "sSA"} & set(question["plain_language"].split()), question["id"]
+
+
+@pytest.mark.parametrize(("arrival_type", "required"), [("admitted", True), (None, True), ("without_admission", False)])
+def test_i94_answers_are_required_unless_the_applicant_was_never_issued_one(arrival_type, required):
+    needed = conditional_required_i485_question_ids({"beneficiary_last_arrival_type": arrival_type})
+
+    assert ({"beneficiary_class_of_admission", "beneficiary_i94_number"} <= needed) is required
+
+
+@pytest.mark.parametrize(
+    ("typed", "stored"),
+    [("o2", "O-2"), ("PAR", "PAR"), ("No status", "no status"), ("parolee", "parolee"), ("O-2 crew support", "O-2 crew support")],
+)
+def test_class_of_admission_keeps_rare_classes_and_typed_words(typed, stored):
+    assert normalize_class_of_admission(typed) == stored
+
+
+def test_duration_of_status_prints_on_the_i485():
+    questions = {question["id"]: question for question in all_i485_questions()}
+    assert questions["beneficiary_status_expires_on"]["alternate_value"] == "D/S"
+
+    payload = build_i485_pdf_field_payload({"beneficiary_status_expires_on": "D/S", "beneficiary_current_status_expires_on": "D/S"})
+
+    assert payload.text_values["Pt1Line12_Date[0]"] == payload.text_values["Pt1Line15_Date[0]"] == "D/S"
+
+
+@pytest.mark.parametrize(
+    ("before", "count", "expected"),
+    [
+        ({"first_marriage_for_both": False}, 1, False),
+        ({"first_marriage_for_both": True}, 2, True),
+        ({}, 1, None),
+        ({"petitioner_marriage_count": 2}, 1, False),
+        ({"petitioner_marriage_count": 1}, 1, True),
+        ({}, 2, False),
+    ],
+)
+def test_one_spouses_marriage_count_never_speaks_for_both(before, count, expected):
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(session, case.id, "prescreen", before)
+    save_i485_page_answers(
+        session,
+        case.id,
+        "page_08_marriage_spouse",
+        {"beneficiary_marriage_count": count, "beneficiary_current_marital_status": "married"},
+    )
+
+    assert get_merged_case_intake(session, case.id).get("first_marriage_for_both") is expected
+
+
+def test_i485_import_does_not_add_another_addresss_unit_to_a_saved_street():
+    session = make_session()
+    case = create_case(session)
+    save_i485_page_answers(
+        session, case.id, "page_04_addresses_ssn", {"beneficiary_current_address_line1": "12 Oak St", "beneficiary_current_city": "Austin"}
+    )
+    upsert_intake_step(session, case.id, "other", {"beneficiary_current_address_line2": "Suite 5"})
+
+    result = import_i485_answers_from_case_data(session, case.id)
+
+    assert "beneficiary_current_address_line2" not in result["state"]["answers"]
+
+
+def test_a_blank_i485_history_row_keeps_the_saved_history():
+    session = make_session()
+    case = create_case(session)
+    history = [{"line1": "10 Old Road", "city": "Bogota"}]
+    upsert_intake_step(session, case.id, "i130a_projection", {"beneficiary_prior_address_history": history})
+
+    save_i485_page_answers(session, case.id, "page_04_addresses_ssn", {"beneficiary_prior_address_history": [{"line1": ""}]})
+
+    assert get_merged_case_intake(session, case.id)["beneficiary_prior_address_history"] == history
+
+
+@pytest.mark.parametrize(
+    ("facts", "street"),
+    [
+        ({"petitioner_mailing_same_as_physical": True}, "PO Box 7"),
+        ({"petitioner_mailing_same_as_physical": False, "petitioner_physical_address_line1": "12 Oak St"}, "12 Oak St"),
+        ({}, None),
+    ],
+)
+def test_spouse_home_address_comes_from_the_i130_only_when_it_is_known(facts, street):
+    proposals = build_i485_answer_proposals_from_case_data({"petitioner_current_address_line1": "PO Box 7", **facts})
+    address = next((item["value"] for item in proposals if item["question_id"] == "petitioner_current_address"), None)
+
+    assert (address and address["line1"]) == street
+
+
+def test_i485_household_size_stays_apart_from_the_i864():
+    session = make_session()
+    case = create_case(session)
+    # An older save put Item 57 under the I-864's name.
+    upsert_intake_step(session, case.id, "i485_projection", {"household_size": 1})
+    save_answers = {"household_size": 1}
+    session.add(IntakeResponse(case_id=case.id, step_key="i485_ingestion:page_13_public_charge", payload={"answers": save_answers}))
+    session.flush()
+    assert "household_size" not in get_merged_case_intake(session, case.id)
+
+    upsert_intake_step(session, case.id, "i864_projection", {"household_size": 4})
+    save_i485_page_answers(session, case.id, "page_13_public_charge", {"household_size": 2})
+
+    merged = get_merged_case_intake(session, case.id)
+    assert merged["household_size"] == 4
+    assert merged["public_charge_household_size"] == 2

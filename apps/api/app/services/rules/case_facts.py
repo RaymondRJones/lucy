@@ -137,11 +137,12 @@ class EscalationFactsRule:
             "unlawful_entry": bool(merged.get("unlawful_entry"))
             or (
                 context.scratch["beneficiary_location"] == "usa"
-                and not context.scratch["entered_legally"]
+                and merged.get("beneficiary_entered_us_legally") is False
             ),
             "criminal_history": bool(merged.get("criminal_history")),
             "prior_immigration_denials": bool(merged.get("prior_immigration_denials")),
-            "removal_history": bool(merged.get("removal_history")),
+            "removal_history": bool(merged.get("removal_history"))
+            or "prior_removal" in (merged.get("immigration_violations") or []),
             "identity_inconsistencies": bool(merged.get("identity_inconsistencies")),
         }
         context.facts.update(

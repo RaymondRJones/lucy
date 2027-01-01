@@ -143,6 +143,9 @@ Choose the output path for single mode:
 npm run generate:g1450 -- --single --output storage/generated/i-485-g-1450.pdf
 ```
 
+With `--output`, no saved case is needed. **Delete payment files** does not find a file you named yourself,
+so delete it by hand after printing.
+
 ## Generate A Draft Form I-485 PDF
 
 The local I-485 generator fills the editable template at:
@@ -283,7 +286,7 @@ The generator expects this shape:
   "credit_card_type": "Visa",
   "credit_card_number": "4111111111111111",
   "expiration_month": "08",
-  "expiration_year": "2028",
+  "expiration_year": "2090",
   "security_code": "123",
   "billing_address": {
     "street_1": "123 Example St",
@@ -296,8 +299,7 @@ The generator expects this shape:
   "daytime_phone_number": "0000000123",
   "authorized_amount": "675.00",
   "applicant_name": "Jane Q. Example",
-  "payer_relationship": "Self",
-  "date_signed": "2026-04-28"
+  "payer_relationship": "Self"
 }
 ```
 
@@ -311,8 +313,8 @@ Supported `credit_card_type` values:
 ## Important Limitations
 
 - Packet mode calculates amounts from the local fee table in `apps/api/app/content/fee_schedule.py`.
-- The current local fee rows were verified against official USCIS Form G-1055, Fee Schedule, edition
-  `04/23/26`, on `2026-04-28`.
+- `FEE_SCHEDULE_EDITION` and `FEE_SCHEDULE_VERIFIED_ON` in that file say which edition of USCIS Form G-1055,
+  Fee Schedule, the local fee rows were checked against, and when.
 - Before mailing, re-confirm the current USCIS fee schedule or fee calculator for every form.
 - USCIS warns against combining multiple form fees into one payment when separate payments are
   required. Generate separate G-1450s when the final packet strategy calls for separate payments.

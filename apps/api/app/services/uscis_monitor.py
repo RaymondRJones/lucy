@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import html
+from http.client import HTTPException
 from pathlib import Path
 import re
 import time
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from app.content.fee_schedule import (
@@ -61,7 +61,7 @@ def fetch_url(url: str) -> bytes:
         try:
             with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=FETCH_TIMEOUT_SECONDS) as response:
                 return response.read()
-        except (URLError, TimeoutError):
+        except (OSError, HTTPException):
             if attempt == FETCH_ATTEMPTS:
                 raise
             time.sleep(attempt * 5)
@@ -135,7 +135,7 @@ def _check_page(
     report.checked += 1
     try:
         found = parse(fetch(url))
-    except (URLError, TimeoutError) as exc:
+    except (OSError, HTTPException) as exc:
         report.unreadable.append(MonitorFinding(kind, subject, url, expected, f"Could not fetch: {exc}"))
         return
     if found is None:
@@ -149,7 +149,7 @@ def _check_template(report: MonitorReport, fetch: Fetch, template: Path) -> None
     url = USCIS_FORMS_PDF_URL.format(name=template.name)
     try:
         live = fetch(url)
-    except (URLError, TimeoutError) as exc:
+    except (OSError, HTTPException) as exc:
         report.unreadable.append(MonitorFinding("template", template.name, url, None, f"Could not fetch: {exc}"))
         return
     stored_hash = hashlib.sha256(template.read_bytes()).hexdigest()

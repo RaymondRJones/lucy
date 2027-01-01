@@ -636,7 +636,7 @@ FULL_COVERAGE_CARD_PAYMENT: dict[str, Any] = {
     "credit_card_type": "Visa",
     "credit_card_number": "4111111111111111",
     "expiration_month": "09",
-    "expiration_year": "2030",
+    "expiration_year": "2090",
     "security_code": "123",
     "billing_address": {
         "street_1": PETITIONER_ADDRESS["line1"],

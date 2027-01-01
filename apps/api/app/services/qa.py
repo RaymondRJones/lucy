@@ -9,7 +9,9 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.content.admission_classes import i130_class_of_admission_code
 from app.content.reference_data import EXPLANATION_CONTENT
+from app.content.supplemental_forms import get_supplemental_form_config
 from app.models.entities import (
     CaseChecklistItem,
     CaseRecord,
@@ -18,6 +20,7 @@ from app.models.entities import (
     UploadedDocument,
     utcnow,
 )
+from app.services.case_facts import value_is_answered
 from app.services.checklist import refresh_checklist_if_present
 from app.services.form_ingestion import get_form_state
 from app.services.form_readiness import (
@@ -98,6 +101,7 @@ VERIFICATION_FIELD_RULES = (
         "compare_codes": {"form_i130", "form_i485"},
     },
 )
+VISA_WAIVER_STATUSES = {"esta vwp", "esta", "vwp", "visa waiver program", "wt", "wb"}
 ADDRESS_TOKEN_ALIASES = {
     "apartment": "apt",
     "apt": "apt",
@@ -161,12 +165,6 @@ INTAKE_VERIFICATION_RULES = (
         "source_priority": ("form_i485", "form_i130"),
     },
 )
-
-
-def _names_match(expected: str | None, actual: str | None) -> bool:
-    if not expected or not actual:
-        return True
-    return " ".join(expected.lower().split()) == " ".join(actual.lower().split())
 
 
 def _build_issue(
@@ -242,9 +240,19 @@ def _normalize_address(value: Any) -> str | None:
     return " ".join(tokens) or None
 
 
+def _normalize_status(value: Any) -> str | None:
+    text = _normalize_text(value)
+    if text in VISA_WAIVER_STATUSES:
+        return "visa waiver"
+    # Saved answers hold "f1" where a form can show "F-1" or "F-1 Student".
+    return i130_class_of_admission_code(value).lower() or text
+
+
 def _normalize_verification_value(field: str, value: Any) -> str | None:
-    if field in {"petitioner_name", "beneficiary_name", "beneficiary_current_immigration_status"}:
+    if field in {"petitioner_name", "beneficiary_name"}:
         return _normalize_text(value)
+    if field == "beneficiary_current_immigration_status":
+        return _normalize_status(value)
     if field in {"beneficiary_i94_number"}:
         return _normalize_identifier(value)
     if field in {"beneficiary_current_address"}:
@@ -280,15 +288,13 @@ def _select_source_upload(
 def _source_backed_consistency_issues(
     case_id: UUID,
     uploads: list[UploadedDocument],
-) -> tuple[list[QAIssue], dict[str, UploadedDocument]]:
+) -> list[QAIssue]:
     issues: list[QAIssue] = []
-    sources: dict[str, UploadedDocument] = {}
     for rule in VERIFICATION_FIELD_RULES:
         field = rule["field"]
         source_upload = _select_source_upload(uploads, field, rule["source_priority"])
         if source_upload is None:
             continue
-        sources[field] = source_upload
         source_value = _field_value(source_upload, field)
         source_normalized = _normalize_verification_value(field, source_value)
         if not source_normalized:
@@ -317,7 +323,7 @@ def _source_backed_consistency_issues(
                     upload.checklist_item_code,
                 )
             )
-    return issues, sources
+    return issues
 
 
 def _parse_iso_date(value: Any) -> date | None:
@@ -431,6 +437,12 @@ def _intake_to_document_issues(
         source_normalized = _normalize_verification_value(field, source_value)
         if not source_normalized or source_normalized == intake_normalized:
             continue
+        # Names read from a document leave out the middle name.
+        if field in {"petitioner_name", "beneficiary_name"}:
+            role = field.removesuffix("_name")
+            short_name = _join_name(merged.get(f"{role}_first_name"), merged.get(f"{role}_last_name"))
+            if source_normalized == _normalize_text(short_name):
+                continue
         issues.append(
             _build_issue(
                 case_id,
@@ -454,13 +466,7 @@ def _has_prior_address_in_intake(merged: dict[str, Any]) -> bool:
         "beneficiary_prior_address_2",
         "beneficiary_prior_address_history",
     )
-    for key in prior_address_keys:
-        value = merged.get(key)
-        if isinstance(value, list) and value:
-            return True
-        if isinstance(value, str) and value.strip():
-            return True
-    return False
+    return any(value_is_answered(merged.get(key)) for key in prior_address_keys)
 
 
 def _upload_has_prior_address_history(uploads: list[UploadedDocument]) -> bool:
@@ -597,7 +603,7 @@ def _i485_ingestion_issues(session: Session, case_id: UUID) -> list[QAIssue]:
                 case_id,
                 "blocking",
                 "i485_missing_required_answers",
-                f"{len(missing)} required I-485 answers are missing",
+                f"{len(missing)} required I-485 {'answer is' if len(missing) == 1 else 'answers are'} missing",
                 "The I-485 is incomplete until these are answered, so it cannot be treated as packet-ready. "
                 "Open the I-485 form page to see the list.",
                 "form_i485",
@@ -620,13 +626,18 @@ def _supplemental_form_issues(
             continue
         if not form_is_started(session, case_id, form_key):
             continue
+        question_labels = {
+            question["id"]: question["label"]
+            for page in get_supplemental_form_config(form_key)["pages"]
+            for question in page["questions"]
+        }
         for flag in get_form_state(session, case_id, form_key)["evaluation"]["flags"]:
             issues.append(
                 _build_issue(
                     case_id,
                     flag["severity"],
                     f"{form_key}_{flag['code']}_{flag['question_id']}",
-                    f"{item.label}: {flag['title']}",
+                    f"{item.label}: {flag['title']}: {question_labels[flag['question_id']]}",
                     f"{flag['description']} Source: {flag['pdf_ref']}. Check this answer on the form page before filing.",
                     item.code,
                 )
@@ -710,12 +721,6 @@ def run_qa(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict[str, An
 
     merged = get_merged_case_intake(session, case_id)
     facts = _review_facts(session, case_id, merged, uploads)
-    expected_petitioner_name = " ".join(
-        part for part in [merged.get("petitioner_first_name"), merged.get("petitioner_last_name")] if part
-    )
-    expected_beneficiary_name = " ".join(
-        part for part in [merged.get("beneficiary_first_name"), merged.get("beneficiary_last_name")] if part
-    )
 
     existing = list(session.exec(select(QAIssue).where(QAIssue.case_id == case_id)))
     for issue in existing:
@@ -731,12 +736,9 @@ def run_qa(session: Session, case_id: UUID) -> tuple[list[QAIssue], dict[str, An
         upload_map=upload_map,
         facts=facts,
         merged=merged,
-        expected_petitioner_name=expected_petitioner_name,
-        expected_beneficiary_name=expected_beneficiary_name,
         dependencies=QARuleDependencies(
             build_issue=_build_issue,
             item_is_satisfied=_item_is_satisfied,
-            names_match=_names_match,
             source_backed_consistency_issues=_source_backed_consistency_issues,
             address_history_issues=_address_history_issues,
             intake_to_document_issues=_intake_to_document_issues,

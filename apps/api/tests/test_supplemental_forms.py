@@ -7,12 +7,15 @@ from pypdf import PdfReader
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
+from app.content.i485_questionnaire import all_i485_questions
 from app.content.supplemental_forms import (
     SUPPLEMENTAL_FORM_CONFIGS,
     all_supplemental_form_questions,
 )
 from app.models.entities import CaseRecord
+from app.services.family_pdf import I130_CHECKBOX_FIELD_MAP
 from app.services.form_ingestion import (
+    build_form_answer_proposals_from_case_data,
     build_form_fill_preview,
     build_form_intake_projection,
     evaluate_form_answers,
@@ -21,7 +24,7 @@ from app.services.form_ingestion import (
     save_form_page_answers,
 )
 from app.services.form_pdf import build_form_pdf_field_payload, generate_form_pdf, generate_form_pdf_from_answers
-from app.services.i485 import save_i485_page_answers
+from app.services.i485 import import_i485_answers_from_case_data, save_i485_page_answers
 from app.services.intake import get_merged_case_intake, upsert_intake_step
 
 
@@ -222,7 +225,7 @@ def sample_i130_answers() -> dict[str, object]:
         "petitioner_hair_color": "black",
         "petitioner_filed_prior_petition": False,
         "first_marriage_for_both": True,
-        "petitioner_a_number": "ANUMBER_SAMPLE_1",
+        "petitioner_a_number": "100000001",
         "petitioner_uscis_online_account_number": "123456789012",
         "petitioner_last_name": "Petitioner",
         "petitioner_first_name": "Jordan",
@@ -289,7 +292,7 @@ def sample_i130_answers() -> dict[str, object]:
         "petitioner_phone": "0000000101",
         "petitioner_mobile_phone": "0000000103",
         "petitioner_email": "jordan.petitioner@example.com",
-        "beneficiary_a_number": "ANUMBER_SAMPLE_2",
+        "beneficiary_a_number": "100000002",
         "beneficiary_uscis_online_account_number": "987654321098",
         "beneficiary_last_name": "Sample",
         "beneficiary_first_name": "Avery",
@@ -419,7 +422,7 @@ def sample_i130a_answers() -> dict[str, object]:
 def test_supplemental_questionnaires_are_source_dated():
     assert set(SUPPLEMENTAL_FORM_CONFIGS) == {"i130", "i130a", "i765", "i131", "i864"}
     for form_key, config in SUPPLEMENTAL_FORM_CONFIGS.items():
-        assert config["verified_on"] in {"2026-04-28", "2026-05-01", "2026-05-09", "2026-12-31"}
+        assert config["verified_on"] in {"2026-05-01", "2026-05-09", "2026-10-30", "2026-12-31"}
         assert config["official_url"].startswith("https://www.uscis.gov/")
         assert len(config["pages"]) >= 3
         assert all(question["pdf_ref"] for question in all_supplemental_form_questions(form_key))
@@ -557,7 +560,7 @@ def test_supplemental_projection_maps_reviewed_fields_only():
     assert projection["beneficiary_first_name"] == "Avery"
     assert projection["beneficiary_last_name"] == "Sample"
     assert projection["wants_i765"] is True
-    assert projection["criminal_history"] is False
+    assert "criminal_history" not in projection
 
     i131_projection = build_form_intake_projection(
         "i131",
@@ -736,6 +739,7 @@ def test_supplemental_import_from_case_data_prefills_i864_standard_fields():
             "petitioner_current_occupation": "Engineer",
             "petitioner_current_employer": "Sample Employer",
             "children_count": 0,
+            "has_children": False,
             "household_size": 2,
             "beneficiary_first_name": "Avery",
             "beneficiary_last_name": "Sample",
@@ -750,12 +754,16 @@ def test_supplemental_import_from_case_data_prefills_i864_standard_fields():
     assert answers["petitioner_first_name"] == "Jordan"
     assert answers["petitioner_current_address_line1"] == "123 Sample Street"
     assert answers["petitioner_country_of_domicile"] == "United States"
+    assert answers["i864_physical_same_as_mailing"] is True
     assert answers["i864_total_immigrants"] == 1
-    assert answers["i864_sponsor_married_count"] == 0
-    assert answers["i864_dependent_children_count"] == 0
-    assert answers["i864_other_dependents_count"] == 0
-    assert answers["i864_prior_sponsored_immigrants_count"] == 0
-    assert answers["i864_household_members_combining_income_count"] == 0
+    # The applicant's own children say nothing about who else the sponsor supports.
+    assert not {
+        "i864_sponsor_married_count",
+        "i864_dependent_children_count",
+        "i864_other_dependents_count",
+        "i864_prior_sponsored_immigrants_count",
+        "i864_household_members_combining_income_count",
+    } & answers.keys()
     assert answers["petitioner_current_occupation"] == "Engineer"
     assert answers["petitioner_current_employer"] == "Sample Employer"
     assert answers["i864_household_income"] == 95000
@@ -824,7 +832,7 @@ def test_supplemental_import_from_case_data_prefills_i130_family_branch_fields()
         "baseline",
         {
             "relationship_spouse": True,
-            "petitioner_a_number": "ANUMBER_SAMPLE_1",
+            "petitioner_a_number": "100000001",
             "petitioner_uscis_online_account_number": "123456789012",
             "petitioner_first_name": "Jordan",
             "petitioner_last_name": "Petitioner",
@@ -847,7 +855,7 @@ def test_supplemental_import_from_case_data_prefills_i130_family_branch_fields()
             "petitioner_current_occupation": "Engineer",
             "petitioner_phone": "0000000101",
             "petitioner_email": "jordan.petitioner@example.com",
-            "beneficiary_a_number": "ANUMBER_SAMPLE_2",
+            "beneficiary_a_number": "100000002",
             "beneficiary_uscis_online_account_number": "987654321098",
             "beneficiary_first_name": "Avery",
             "beneficiary_last_name": "Sample",
@@ -893,7 +901,7 @@ def test_supplemental_import_from_case_data_prefills_i130_family_branch_fields()
     assert answers["petitioner_marriage_count"] == 1
     assert answers["petitioner_current_marital_status"] == "married"
     assert answers["petitioner_citizenship_status"] == "us_citizen"
-    assert answers["petitioner_a_number"] == "ANUMBER_SAMPLE_1"
+    assert answers["petitioner_a_number"] == "100000001"
     assert answers["petitioner_sex"] == "male"
     assert answers["petitioner_current_address_line1"] == "222 Petitioner Road"
     assert answers["petitioner_current_address_line2"] == "Apt 9"
@@ -902,7 +910,7 @@ def test_supplemental_import_from_case_data_prefills_i130_family_branch_fields()
     assert answers["petitioner_current_employer"] == "Sample Employer"
     assert answers["petitioner_spouse1_first_name"] == "Avery"
     assert answers["petitioner_phone"] == "0000000101"
-    assert answers["beneficiary_a_number"] == "ANUMBER_SAMPLE_2"
+    assert answers["beneficiary_a_number"] == "100000002"
     assert answers["beneficiary_uscis_online_account_number"] == "987654321098"
     assert answers["beneficiary_sex"] == "female"
     assert answers["beneficiary_current_city"] == "Oakland"
@@ -1024,7 +1032,6 @@ def test_supplemental_pdf_payload_maps_known_answers():
         {**sample_i765_answers(), "beneficiary_mailing_state": "CAlifornia"},
     ).text_values["Pt2Line5_State[0]"] == "CA"
     assert i765_payload.checkbox_values["Part1_Checkbox[0]"] == "/1"
-    assert i765_payload.checkbox_values["PtLine29_YesNo[1]"] == "/N"
 
     assert i131_payload.text_values["form1[0].P4[0].Part2_Line1_FamilyName[0]"] == "Sample"
     assert i131_payload.text_values["Part2_Line9_DateOfBirth[0]"] == "06/14/1998"
@@ -1044,10 +1051,10 @@ def test_supplemental_pdf_payload_maps_known_answers():
         "i131",
         {**sample_i131_answers(), "beneficiary_class_of_admission": "B2"},
     ).text_values["Part2_Line12_ClassofAdmission[0]"] == "B-2"
-    assert build_form_pdf_field_payload(
+    assert "P7_Line5_ExpectedLengthTrip[0]" not in build_form_pdf_field_payload(
         "i131",
         {**sample_i131_answers(), "i131_expected_trip_length": "2 weeks"},
-    ).text_values["P7_Line5_ExpectedLengthTrip[0]"] == ""
+    ).text_values
     assert i131_payload.checkbox_values["form1[0].P1[0].CB_AppType[4]"] == "/5"
     assert i131_payload.checkbox_values["P7_Line4_CB[1]"] == "/M"
 
@@ -1080,7 +1087,7 @@ def test_supplemental_pdf_payload_maps_known_answers():
     assert i864_payload.checkbox_values["P1_Line1a-f_CB[0]"] == "/1A"
     assert i864_payload.checkbox_values["P6_Line18a_Checkbox[0]"] == "/Y"
 
-    assert i130_payload.text_values["Pt2Line1_AlienNumber[0]"] == "ANUMBER_SAMPLE_1"
+    assert i130_payload.text_values["Pt2Line1_AlienNumber[0]"] == "100000001"
     assert i130_payload.text_values["Pt2Line2_USCISOnlineActNumber[0]"] == "123456789012"
     assert i130_payload.text_values["Pt2Line4b_GivenName[0]"] == "Jordan"
     assert i130_payload.text_values["Pt2Line5a_FamilyName[0]"] == "Former"
@@ -1097,7 +1104,7 @@ def test_supplemental_pdf_payload_maps_known_answers():
     assert i130_payload.text_values["Pt2Line42_Occupation[0]"] == "Engineer"
     assert i130_payload.text_values["Pt2Line43a_DateFrom[0]"] == "05/01/2022"
     assert i130_payload.text_values["Pt2Line19a_CityTown[0]"] == "Oakland"
-    assert i130_payload.text_values["Pt4Line1_AlienNumber[0]"] == "ANUMBER_SAMPLE_2"
+    assert i130_payload.text_values["Pt4Line1_AlienNumber[0]"] == "100000002"
     assert i130_payload.text_values["Pt4Line2_USCISOnlineActNumber[0]"] == "987654321098"
     assert i130_payload.text_values["Pt4Line4b_GivenName[0]"] == "Avery"
     assert i130_payload.text_values["P4Line5a_FamilyName[0]"] == "Earlier"
@@ -1300,6 +1307,7 @@ def test_supplemental_pdf_generation_from_sample_answers(
     answers: dict[str, object],
     template_name: str,
     minimum_fields: int,
+    tmp_path: Path,
 ):
     template_path = Path("blank-immigration-documents") / template_name
     if not template_path.exists():
@@ -1310,7 +1318,7 @@ def test_supplemental_pdf_generation_from_sample_answers(
         form_key=form_key,
         answers=answers,
         template_path=template_path,
-        output_path=Path(f"/tmp/sample-{form_key}-test-output.pdf"),
+        output_path=tmp_path / f"{form_key}.pdf",
         allow_incomplete=False,
         preview={
             "generation_status": "ready_for_user_review",
@@ -1335,3 +1343,268 @@ def test_supplemental_fill_preview_blocks_when_required_answers_are_missing():
 
     assert preview["generation_status"] == "incomplete"
     assert preview["missing_required_count"] > 0
+
+
+HOME = {"line1": "12 Oak St", "line2": "Apt 4", "city": "Austin", "state": "TX", "zip": "78701"}
+PO_BOX = {"line1": "PO Box 9", "city": "Austin", "state": "TX", "zip": "78767"}
+
+
+def _save_i485_addresses(session: Session, case: CaseRecord, mailing: dict[str, str] | None) -> None:
+    save_i485_page_answers(
+        session,
+        case.id,
+        "page_04_addresses_ssn",
+        {
+            "beneficiary_current_address_line1": HOME["line1"],
+            "beneficiary_current_address_line2": HOME["line2"],
+            "beneficiary_current_city": HOME["city"],
+            "beneficiary_current_state": HOME["state"],
+            "beneficiary_current_zip": HOME["zip"],
+            "beneficiary_mailing_same_as_physical": False,
+            "beneficiary_mailing_address": mailing,
+        },
+    )
+
+
+@pytest.mark.parametrize("form_key", ["i765", "i131"])
+def test_separate_i485_mailing_address_reaches_the_other_forms(form_key):
+    session = make_session()
+    case = create_case(session)
+    _save_i485_addresses(session, case, PO_BOX)
+
+    answers = import_form_answers_from_case_data(session, case.id, form_key)["state"]["answers"]
+
+    assert answers[f"{form_key}_physical_same_as_mailing"] is False
+    assert answers["beneficiary_mailing_address_line1"] == "PO Box 9"
+    assert answers["beneficiary_mailing_zip"] == "78767"
+    assert "beneficiary_mailing_address_line2" not in answers
+    assert answers["beneficiary_physical_address_line1"] == "12 Oak St"
+    assert answers["beneficiary_physical_address_line2"] == "Apt 4"
+
+
+def test_missing_i485_mailing_address_is_not_replaced_by_the_home_address():
+    session = make_session()
+    case = create_case(session)
+    _save_i485_addresses(session, case, None)
+
+    answers = import_form_answers_from_case_data(session, case.id, "i765")["state"]["answers"]
+
+    assert "beneficiary_mailing_address_line1" not in answers
+    assert answers["i765_physical_same_as_mailing"] is False
+
+
+MAILING_ANSWERS = {
+    "beneficiary_mailing_address_line1": "PO Box 9",
+    "beneficiary_mailing_city": "Austin",
+    "beneficiary_mailing_state": "TX",
+    "beneficiary_mailing_zip": "78767",
+}
+
+
+@pytest.mark.parametrize("old_save", [False, True])
+@pytest.mark.parametrize("target", ["i130", "i130a", "i485"])
+def test_i765_mailing_address_never_becomes_the_home_address(target, old_save):
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(
+        session,
+        case.id,
+        "prescreen",
+        {"beneficiary_current_address_line1": "12 Oak St", "beneficiary_current_address_line2": "Apt 4", "beneficiary_current_city": "Austin"},
+    )
+    save_form_page_answers(
+        session, case.id, "i765", "i765_page_02_addresses", {**MAILING_ANSWERS, "i765_physical_same_as_mailing": False}
+    )
+    if old_save:
+        # Before mailing facts existed, the form saved its mailing address as the current one.
+        upsert_intake_step(
+            session,
+            case.id,
+            "i765_projection",
+            {key.replace("mailing", "current"): value for key, value in MAILING_ANSWERS.items()},
+        )
+    session.commit()
+
+    if target == "i485":
+        answers = import_i485_answers_from_case_data(session, case.id)["state"]["answers"]
+        assert answers["beneficiary_mailing_address"]["line1"] == "PO Box 9"
+    else:
+        answers = import_form_answers_from_case_data(session, case.id, target)["state"]["answers"]
+
+    assert answers["beneficiary_current_address_line1"] == "12 Oak St"
+    assert answers["beneficiary_current_address_line2"] == "Apt 4"
+    assert get_merged_case_intake(session, case.id)["beneficiary_mailing_address_line1"] == "PO Box 9"
+
+
+def test_a_new_home_street_does_not_keep_the_old_unit():
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(
+        session, case.id, "prescreen", {"beneficiary_current_address_line1": "12 Oak St", "beneficiary_current_address_line2": "Apt 4"}
+    )
+    save_form_page_answers(
+        session,
+        case.id,
+        "i765",
+        "i765_page_02_addresses",
+        {**MAILING_ANSWERS, "beneficiary_mailing_address_line1": "99 New St", "i765_physical_same_as_mailing": True},
+    )
+
+    merged = get_merged_case_intake(session, case.id)
+
+    assert merged["beneficiary_current_address_line1"] == "99 New St"
+    assert "beneficiary_current_address_line2" not in merged
+
+
+def test_the_newest_correction_reaches_every_form():
+    session = make_session()
+    case = create_case(session)
+    save_i485_page_answers(session, case.id, "page_01_identity", {"beneficiary_a_number": "111111111"})
+    save_form_page_answers(session, case.id, "i130", "i130_beneficiary", {"beneficiary_a_number": "222222222"})
+    # Saving another I-485 page is not a new answer for the A-Number.
+    save_i485_page_answers(session, case.id, "page_07_parents", {"parent1_first_name": "Rosa"})
+    save_i485_page_answers(session, case.id, "page_07_parents", {"parent1_first_name": "Rosa"})
+
+    for form_key in ("i765", "i131", "i130a", "i864"):
+        answers = import_form_answers_from_case_data(session, case.id, form_key)["state"]["answers"]
+        assert answers["beneficiary_a_number"] == "222222222", form_key
+
+    save_i485_page_answers(session, case.id, "page_01_identity", {"beneficiary_a_number": "333333333"})
+    assert get_merged_case_intake(session, case.id)["beneficiary_a_number"] == "333333333"
+
+
+def test_an_import_does_not_overrule_a_declined_form():
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(session, case.id, "prescreen", {"wants_i765": False, "i485_family_category": "spouse_us_citizen"})
+
+    import_form_answers_from_case_data(session, case.id, "i765")
+
+    assert get_merged_case_intake(session, case.id)["wants_i765"] is False
+
+
+@pytest.mark.parametrize("source", ["i485", "i765", "i131"])
+def test_mobile_and_online_account_numbers_are_shared(source):
+    session = make_session()
+    case = create_case(session)
+    values = {"beneficiary_mobile_phone": "5125550100", "beneficiary_uscis_online_account_number": "123456789012"}
+    if source == "i485":
+        save_i485_page_answers(session, case.id, "page_01_identity", values)
+    else:
+        save_form_page_answers(session, case.id, source, SUPPLEMENTAL_FORM_CONFIGS[source]["pages"][0]["id"], values)
+
+    for form_key in {"i130", "i130a", "i765", "i131"} - {source}:
+        answers = import_form_answers_from_case_data(session, case.id, form_key)["state"]["answers"]
+        assert values.items() <= answers.items(), form_key
+
+
+@pytest.mark.parametrize(
+    ("facts", "expected"),
+    [
+        ({"petitioner_mailing_same_as_physical": False}, (False, "12 Oak St")),
+        ({}, (False, "12 Oak St")),
+    ],
+)
+def test_sponsor_with_a_po_box_is_not_said_to_live_there(facts, expected):
+    proposals = build_form_answer_proposals_from_case_data(
+        "i864",
+        {
+            "petitioner_current_address_line1": "PO Box 7",
+            "petitioner_current_address": {"line1": "12 Oak St", "city": "Austin", "state": "TX", "zip": "78701"},
+            **facts,
+        },
+    )
+    values = {item["question_id"]: item["value"] for item in proposals}
+
+    assert values["petitioner_current_address_line1"] == "PO Box 7"
+    assert (values["i864_physical_same_as_mailing"], values["petitioner_physical_address_line1"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("address", "domicile"),
+    [
+        ({"line1": "Calle 1", "city": "Bogota", "country": "Colombia"}, None),
+        ({"line1": "1 Main St", "city": "Oakland", "state": "CA", "country": "United States of America"}, "United States"),
+        (None, None),
+    ],
+)
+def test_sponsor_domicile_follows_the_home_address(address, domicile):
+    proposals = build_form_answer_proposals_from_case_data(
+        "i864", {"petitioner_citizenship_status": "us_citizen", "petitioner_current_address": address}
+    )
+
+    assert {item["question_id"]: item["value"] for item in proposals}.get("petitioner_country_of_domicile") == domicile
+
+
+@pytest.mark.parametrize("children", [None, 0])
+def test_i864_dependents_stay_blank_until_the_sponsor_answers(children):
+    proposals = build_form_answer_proposals_from_case_data("i864", {"children_count": children})
+
+    assert proposals == []
+
+
+@pytest.mark.parametrize("country", ["United States of America", "U.S.", "usa"])
+def test_any_spelling_of_the_united_states_is_a_us_domicile(country):
+    assert "i864_domicile_review" not in {
+        flag["code"] for flag in evaluate_form_answers("i864", {"petitioner_country_of_domicile": country})["flags"]
+    }
+
+
+@pytest.mark.parametrize(
+    ("form_key", "answers", "needed"),
+    [
+        ("i765", {"i765_physical_same_as_mailing": False}, "beneficiary_physical_address_line1"),
+        ("i765", {"beneficiary_has_ssn": True}, "beneficiary_social_security_number"),
+        ("i864", {"i864_physical_same_as_mailing": False}, "petitioner_physical_state"),
+    ],
+)
+def test_follow_up_answers_count_as_missing(form_key, answers, needed):
+    session = make_session()
+    case = create_case(session)
+    save_form_page_answers(session, case.id, form_key, SUPPLEMENTAL_FORM_CONFIGS[form_key]["pages"][0]["id"], answers)
+
+    preview = build_form_fill_preview(session, case.id, form_key)
+
+    assert needed in {item["question_id"] for item in preview["missing_required"]}
+
+
+def test_every_choice_question_offers_choices():
+    for form_key in SUPPLEMENTAL_FORM_CONFIGS:
+        for question in all_supplemental_form_questions(form_key):
+            assert question["answer_type"] not in {"select", "multi_select"} or question["options"], (form_key, question["id"])
+
+
+@pytest.mark.parametrize(
+    ("status", "answer"),
+    [("b2", "B-2 visitor"), ("F1", "F-1 student"), ("k1", "K-1"), ("no_status", "no status or category"), ("F-1 OPT", "F-1 OPT"), ("unknown", None)],
+)
+def test_i765_current_status_uses_its_own_choices(status, answer):
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(session, case.id, "prescreen", {"beneficiary_current_immigration_status": status})
+
+    answers = import_form_answers_from_case_data(session, case.id, "i765")["state"]["answers"]
+
+    assert answers.get("beneficiary_current_immigration_status") == answer
+    options = {option["value"] for option in SUPPLEMENTAL_QUESTIONS["i765"]["beneficiary_current_immigration_status"]["options"]}
+    assert answer in options | {"F-1 OPT", None}
+
+
+SUPPLEMENTAL_QUESTIONS = {
+    form_key: {question["id"]: question for question in all_supplemental_form_questions(form_key)} for form_key in SUPPLEMENTAL_FORM_CONFIGS
+}
+
+
+def test_i130a_histories_take_structured_entries():
+    questions = SUPPLEMENTAL_QUESTIONS["i130a"]
+    i485 = {question["id"]: question for question in all_i485_questions()}
+
+    for question_id in ("beneficiary_prior_address_history", "beneficiary_employment_history"):
+        assert questions[question_id]["answer_type"] == i485[question_id]["answer_type"]
+        assert questions[question_id]["entry_fields"] == i485[question_id]["entry_fields"]
+
+
+def test_i130_offers_every_eye_and_hair_box_on_the_form():
+    for question_id in ("petitioner_eye_color", "petitioner_hair_color"):
+        offered = {option["value"] for option in SUPPLEMENTAL_QUESTIONS["i130"][question_id]["options"]}
+        assert offered == set(I130_CHECKBOX_FIELD_MAP[question_id])

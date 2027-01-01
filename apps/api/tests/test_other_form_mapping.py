@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,11 +14,14 @@ from app.content.family_questionnaires import all_i130_questions, all_i130a_ques
 from app.content.supplemental_forms import all_supplemental_form_questions, get_supplemental_form_config
 from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
 from app.services.family_pdf import (
+    G1145_PHONE_LEFT_BLANK_WARNING,
     I130_CHECKBOX_FIELD_MAP,
     I130_CLASS_NOT_OFFERED_WARNING,
     I130A_FOREIGN_ADDRESS_FIELD_MAP,
+    build_g1145_pdf_field_payload,
     build_i130_pdf_field_payload,
     build_i130a_pdf_field_payload,
+    generate_g1145_pdf,
     generate_i130_pdf,
 )
 from app.services.form_ingestion import build_form_answer_proposals_from_case_data, evaluate_form_answers
@@ -27,7 +31,9 @@ from app.services.form_pdf import (
     build_form_pdf_field_payload,
     generate_form_pdf_from_answers,
 )
+from app.services.i485_pdf import build_i485_pdf_field_payload
 from app.services.pdf_fields import (
+    add_unit_fields,
     employment_continuation_line,
     template_field_names,
 )
@@ -550,3 +556,206 @@ def test_i130a_part_3_prints_the_foreign_employer():
     assert payload.text_values["Pt3Line1_EmployerOrCompName[0]"] == "Universidad"
     assert payload.text_values["Pt3Line2h_Country[0]"] == "Colombia"
     assert payload.text_values["Pt3Line4a_DateFrom[0]"] == "02/01/2018"
+
+
+def test_i130a_part_3_prints_the_unit_and_continues_a_second_foreign_employer() -> None:
+    payload = build_i130a_pdf_field_payload(
+        {
+            "beneficiary_foreign_employer_or_school": [
+                {"name": "Grupo", "line2": "Flr 7", "state": "Antioquia", "zip": "050021", "country": "Colombia"},
+                {"name": "Universidad"},
+            ]
+        },
+        _available("i-130a"),
+    )
+
+    assert payload.missing_template_fields == []
+    assert payload.text_values["Pt3Line2b_AptSteFlrNumber[0]"] == "7"
+    assert payload.checkbox_values == {"Pt3Line2b_Unit[2]": "/ FLR "}
+    assert payload.text_values["Pt3Line2f_Province[0]"] == "Antioquia"
+    assert payload.text_values["Pt3Line2g_PostalCode[0]"] == "050021"
+    assert payload.text_values["Pt7Line3d_AdditionalInfo[0]"] == "Universidad"
+
+
+def _part7(payload) -> str:
+    return " ".join(" ".join(payload.text_values.get(f"Pt7Line{line}d_AdditionalInfo[0]", "") for line in range(3, 8)).split())
+
+
+def test_i130a_continues_earlier_addresses_in_part7_beside_the_jobs() -> None:
+    payload = build_i130a_pdf_field_payload(
+        {
+            "beneficiary_prior_address_history": [
+                {"line1": ""},
+                {"line1": "1 Main St", "city": "Houston", "state": "Texas", "zip": "77006"},
+                {"city": "Medellin", "country": "Colombia", "from": "2019-06-01", "to": "2025-02-17"},
+                {"city": "Envigado", "country": "Colombia", "notes": "Family home"},
+            ],
+            "beneficiary_employment_history": [{"name": f"Job {index}"} for index in range(3)],
+        },
+        _available("i-130a"),
+    )
+
+    assert payload.missing_template_fields == []
+    assert payload.text_values["Pt1Line6d_State[0]"] == "TX"
+    assert [payload.text_values[f"Pt7Line3{part}[0]"] for part in ("a_PageNumber", "b_PartNumber", "c_ItemNumber")] == ["1", "1", "6"]
+    part7 = _part7(payload)
+    assert "Prior address 2: Medellin, Colombia; from 06/01/2019 to 02/17/2025" in part7
+    assert "Prior address 3: Envigado, Colombia" in part7 and "Family home" in part7 and "Job 2" in part7
+
+
+@pytest.mark.parametrize(
+    "history", [[{"city": f"City number {index}"} for index in range(80)], "One long address after another. " * 200]
+)
+def test_i130a_addresses_too_long_for_part7_are_reported(history) -> None:
+    payload = build_form_pdf_field_payload("i130a", {"beneficiary_prior_address_history": history}, _available("i-130a"))
+
+    assert [entry["question_id"] for entry in payload.unmapped_answered_questions] == ["beneficiary_prior_address_history"]
+
+
+def test_i130a_free_text_address_history_goes_to_part7() -> None:
+    payload = build_form_pdf_field_payload(
+        "i130a", {"beneficiary_prior_address_history": "12 Oak St, Austin, 2020 to 2022"}, _available("i-130a")
+    )
+
+    assert _part7(payload) == "12 Oak St, Austin, 2020 to 2022"
+    assert payload.unmapped_answered_questions == []
+
+
+def test_i130a_foreign_entries_use_the_province_and_postal_code_boxes() -> None:
+    foreign = {"line1": "Carrera 25", "city": "Manizales", "state": "Caldas", "zip": "170004", "country": "Colombia"}
+    payload = build_i130a_pdf_field_payload(
+        {
+            "beneficiary_prior_address_history": [foreign],
+            "beneficiary_recent_foreign_address": foreign,
+            "beneficiary_employment_history": [{"name": "Grupo", **foreign}],
+        },
+        _available("i-130a"),
+    )
+
+    provinces = ("Pt1Line6f_Province[0]", "Pt1Line8d_Province[0]", "Pt2Line2f_Province[0]")
+    postal_codes = ("Pt1Line6g_PostalCode[0]", "Pt1Line8e_PostalCode[0]", "Pt2Line2g_PostalCode[0]")
+    assert [payload.text_values[field] for field in provinces] == ["Caldas"] * 3
+    assert [payload.text_values[field] for field in postal_codes] == ["170004"] * 3
+    assert not {"Pt1Line6d_State[0]", "Pt1Line6e_ZipCode[0]", "Pt2Line2d_State[0]", "Pt2Line2e_ZipCode[0]"} & set(payload.text_values)
+
+
+def test_i130a_part7_boxes_hold_no_more_lines_than_they_print() -> None:
+    jobs = [{"name": f"Job {index}", "notes": "First line\nSecond line"} for index in range(12)]
+    payload = build_i130a_pdf_field_payload({"beneficiary_employment_history": jobs}, _available("i-130a"))
+    boxes = [value for field, value in payload.text_values.items() if "AdditionalInfo" in field]
+
+    assert len(boxes) > 1 and max(len(box.splitlines()) for box in boxes) <= 14
+    # A note on a job with its own row is continued too.
+    assert all(f"Job {index} |" in _part7(payload) for index in range(12))
+
+
+NUMBER_FIELDS = {
+    "i485": ("beneficiary_ssn", "Pt1Line19_SSN[0]", "Pt1Line4_AlienNumber[0]", "Pt3Line3_DaytimePhoneNumber1[0]"),
+    "i765": ("beneficiary_social_security_number", "Line12b_SSN[0]", "Line7_AlienNumber[0]", "Pt3Line3_DaytimePhoneNumber1[0]"),
+    "i131": ("beneficiary_social_security_number", "Part2_Line10_SSN[0]", "Part2_Line5_AlienNumber[0]", "Part9_Line1_DayPhone[0]"),
+    "i864": (
+        "petitioner_social_security_number",
+        "P4_Line10_SocialSecurityNumber[0]",
+        "P2_Line5_AlienNumber[0]",
+        "P2_Line7_DaytimePhoneNumber[0]",
+    ),
+    "i130": ("beneficiary_social_security_number", "Pt4Line3_SSN[0]", "Pt4Line1_AlienNumber[0]", "Pt4Line14_DaytimePhoneNumber[0]"),
+    "i130a": (None, None, "Pt1Line1_AlienNumber[0]", "Pt4Line3_DaytimePhoneNumber1[0]"),
+}
+
+
+@pytest.mark.parametrize("form_key", NUMBER_FIELDS)
+def test_numbers_print_as_the_same_digits_on_every_form_and_are_never_cut(form_key: str) -> None:
+    ssn_question, *fields = NUMBER_FIELDS[form_key]
+    build = build_i485_pdf_field_payload if form_key == "i485" else partial(build_form_pdf_field_payload, form_key)
+    questions = (ssn_question, "beneficiary_a_number", "beneficiary_phone")
+
+    def answers(*values: str) -> dict:
+        return {question: value for question, value in zip(questions, values, strict=True) if question}
+
+    good = build(answers("123-45-6789", "A-245-678-913", "+1 (415) 555-0100"))
+    bad = build(answers("123-45-67890", "A-245-678-9130", "415 555 0100 ext 123456"))
+
+    assert [good.text_values.get(field) for field in fields] == [fields[0] and "123456789", "245678913", "4155550100"]
+    assert good.unmapped_answered_questions == []
+    assert not set(fields) & set(bad.text_values)
+    assert {entry["question_id"] for entry in bad.unmapped_answered_questions} == {question for question in questions if question}
+
+
+@pytest.mark.parametrize(
+    ("weight", "printed"),
+    [(150.5, "151"), ("150.4", "150"), ("98", "098"), (1500, ""), (999.5, ""), (0, ""), ("150 lbs", ""), ("nan", "")],
+)
+@pytest.mark.parametrize(
+    ("form_key", "question", "prefix"),
+    [
+        ("i485", "beneficiary_weight_pounds", "Pt7Line4_Weight"),
+        ("i131", "beneficiary_weight_pounds", "P3_Line4_Pound"),
+        ("i130", "petitioner_weight_pounds", "Pt3Line4_Pound"),
+    ],
+)
+def test_weight_rounds_to_a_whole_pound_or_is_reported(form_key: str, question: str, prefix: str, weight: object, printed: str) -> None:
+    build = build_i485_pdf_field_payload if form_key == "i485" else partial(build_form_pdf_field_payload, form_key)
+    payload = build({question: weight})
+
+    assert "".join(payload.text_values.get(f"{prefix}{digit}[0]", "") for digit in (1, 2, 3)) == printed
+    assert [entry["question_id"] for entry in payload.unmapped_answered_questions] == ([] if printed else [question])
+
+
+@pytest.mark.parametrize(
+    ("status", "reported"), [("separated", ["beneficiary_current_marital_status"]), ("married", [])]
+)
+def test_i765_reports_a_marital_status_with_no_box(status: str, reported: list[str]) -> None:
+    payload = build_form_pdf_field_payload("i765", {"beneficiary_current_marital_status": status}, _available("i-765"))
+
+    assert [entry["question_id"] for entry in payload.unmapped_answered_questions] == reported
+
+
+def test_i864_unticked_family_members_answer_is_not_reported() -> None:
+    assert build_form_pdf_field_payload("i864", {"i864_sponsoring_family_members": False}).unmapped_answered_questions == []
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_i765_item_30_stays_blank_for_a_c9_applicant(answer: bool) -> None:
+    payload = build_form_pdf_field_payload(
+        "i765", {"i765_eligibility_category": "c9_pending_i485", "i765_arrested_or_convicted": answer}, _available("i-765")
+    )
+
+    assert payload.checkbox_values == {}
+    assert payload.unmapped_answered_questions == []
+
+
+def test_g1145_prefers_the_mobile_number_and_warns_when_none_fits(tmp_path: Path) -> None:
+    phones = {"beneficiary_mobile_phone": "713-555-0187", "beneficiary_phone": "713-555-0100"}
+    too_long = generate_g1145_pdf(case_id=uuid4(), values={"beneficiary_phone": "1234567890123456"}, output_path=tmp_path / "g.pdf")
+
+    assert build_g1145_pdf_field_payload(phones).text_values["MobilePhoneNumber[0]"] == "7135550187"
+    assert G1145_PHONE_LEFT_BLANK_WARNING in too_long.warnings
+
+
+@pytest.mark.parametrize(
+    ("unit", "box", "number"),
+    [
+        ("Flr 3", "flr", "3"),
+        ("3rd Floor", "flr", "3rd"),
+        ("12th Fl.", "flr", "12th"),
+        ("Ste 200", "ste", "200"),
+        ("Apt 4B", "apt", "4B"),
+        ("Casa 9", "apt", "Casa 9"),
+    ],
+)
+def test_unit_word_picks_its_box_before_or_after_the_number(unit: str, box: str, number: str) -> None:
+    text_values: dict[str, str] = {}
+    checkbox_values: dict[str, str] = {}
+    add_unit_fields(
+        text_values=text_values,
+        checkbox_values=checkbox_values,
+        value=unit,
+        apt_field="apt",
+        ste_field="ste",
+        flr_field="flr",
+        number_field="number",
+    )
+
+    assert text_values == {"number": number}
+    assert set(checkbox_values) == {box}

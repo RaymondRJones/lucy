@@ -118,13 +118,15 @@ def _sample_answer(question: dict[str, Any]) -> list[Any]:
             for field in question["entry_fields"]
         }
         return [entry if answer_type == "address" else [entry]]
-    return ["1"]
+    return ["123456789"] if question["id"] == "beneficiary_ssn" else ["1"]
 
 
 # Questions that steer the workflow but have no box of their own on the form.
 NO_FORM_FIELD = NON_PDF_CONTROL_QUESTIONS
 # Answers outside the standard flow with no box mapped yet: they must be reported, never silently left blank.
 REPORTED_NOT_FILLED = {
+    # The box is ticked, but its text needs the class of admission, or an explanation Lucy does not ask for.
+    "beneficiary_last_arrival_type": {"admitted", "paroled", "other"},
     "i485_family_category": {"other"},
     "public_charge_exempt_category": {"asylee_refugee_or_other", "unsure"},
 }
@@ -448,3 +450,95 @@ def test_a_note_does_not_take_the_row_from_a_real_employer() -> None:
 )
 def test_immigration_status_label_keeps_what_was_entered(answer: str, printed: str) -> None:
     assert _immigration_status_label(answer) == printed
+
+
+def _reported(payload: Any) -> set[str]:
+    return {entry["question_id"] for entry in payload.unmapped_answered_questions}
+
+
+@pytest.mark.parametrize(("arrival", "box"), [("admitted", "Pt1Line11_Admitted[0]"), ("paroled", "Pt1Line11_Paroled[0]")])
+def test_arrival_text_is_the_class_of_admission_never_the_current_status(arrival: str, box: str) -> None:
+    answers = {"beneficiary_last_arrival_type": arrival, "beneficiary_current_immigration_status": "Out of status"}
+    unknown = _payload(answers)
+    known = _payload({**answers, "beneficiary_class_of_admission": "B-2"})
+
+    assert known.text_values[box] == "B-2 Visitor"
+    assert _reported(known) == set()
+    assert box not in unknown.text_values
+    assert _reported(unknown) == {"beneficiary_last_arrival_type"}
+
+
+ACME = {"name": "Acme Bogota", "city": "Bogota", "country": "Colombia", "from": "2020-01-01"}
+
+
+@pytest.mark.parametrize(
+    ("foreign_answer", "continued"),
+    [
+        ("Universidad X", ["Universidad X"]),
+        ([ACME, {"name": "Universidad X"}], ["Universidad X"]),
+        ([ACME], []),
+    ],
+)
+def test_every_foreign_employer_is_printed_once(foreign_answer: Any, continued: list[str]) -> None:
+    answers = {
+        "beneficiary_employment_history": [{"name": "US Job"}, {**ACME, "outside_us": True}],
+        "beneficiary_foreign_employer_or_school": foreign_answer,
+    }
+    payload = _payload(answers)
+
+    assert payload.text_values["Pt4Line8_EmployerName[0]"] == "Acme Bogota"
+    assert _part14_text(payload.text_values).split("\n") == [*continued, *[""] * (4 - len(continued))]
+    assert _reported(payload) == set()
+
+
+def test_a_second_foreign_employer_that_does_not_fit_is_reported() -> None:
+    payload = _payload({"beneficiary_foreign_employer_or_school": [ACME, {"name": "Word " * 1000}]})
+
+    assert "beneficiary_foreign_employer_or_school" in _reported(payload)
+
+
+def test_a_blank_foreign_country_is_left_blank_with_a_warning(tmp_path: Path) -> None:
+    madrid = {"line1": "Calle Mayor 1", "city": "Madrid", "country": ""}
+    result = generate_i485_pdf_from_answers(
+        case_id=uuid4(),
+        answers={
+            "beneficiary_country_of_birth": "Colombia",
+            "beneficiary_recent_foreign_address": madrid,
+            "beneficiary_foreign_employer_or_school": [{"name": "Escuela", **madrid}],
+        },
+        output_path=tmp_path / "i-485.pdf",
+    )
+    fields = PdfReader(result.output_path).get_fields()
+    countries = [
+        field.get("/V") for name, field in fields.items() if name.endswith(("Pt1Line18_RecentCountry[0]", "P4Line8_Country[0]"))
+    ]
+
+    assert len(countries) == 2 and not any(countries)
+    assert [item for item in ("Part 1, Item 18", "Part 4, Item 8") if any(item in text for text in result.warnings)] == [
+        "Part 1, Item 18",
+        "Part 4, Item 8",
+    ]
+
+
+@pytest.mark.parametrize("name", ["Luz Marina Gil Ochoa", "Gil Ochoa"])
+def test_a_name_at_birth_without_a_comma_goes_whole_to_part14(name: str) -> None:
+    payload = _payload({"parent1_name_at_birth": name, "parent2_name_at_birth": "Restrepo Mejia, Hernan Dario"})
+
+    assert payload.text_values["Pt5Line2_FamilyName[0]"] == SEE_PART14
+    assert "Pt5Line2_GivenName[0]" not in payload.text_values
+    assert f"Name at birth: {name}" in _part14_text(payload.text_values)
+    assert payload.text_values["Pt5Line7_FamilyName[0]"] == "Restrepo Mejia"
+    assert _reported(payload) == set()
+
+
+@pytest.mark.parametrize("continued", [False, True])
+def test_a_foreign_postal_code_saved_as_a_zip_is_kept(continued: bool) -> None:
+    address = {"line1": "Carrera 25 65-110", "city": "Manizales", "state": "Caldas", "zip": "170004", "country": "Colombia"}
+    payload = _payload({"beneficiary_prior_address_history": [*([{"line1": "1 Main St"}] if continued else []), address]})
+
+    if continued:
+        assert "Manizales, Caldas, 170004, Colombia" in " ".join(_part14_text(payload.text_values).split())
+    else:
+        assert payload.text_values["Pt1Line18_PriorProvince[0]"] == "Caldas"
+        assert payload.text_values["Pt1Line18_PriorPostalCode[0]"] == "170004"
+        assert "Pt1Line18_PriorZipCode[0]" not in payload.text_values

@@ -85,7 +85,6 @@ CHECKLIST_TEMPLATES = [
         description="Receipt or approval notice showing the spouse petition that supports the I-485 filing basis.",
         why_needed="When the I-130 was already filed, the adjustment packet should identify and document the underlying petition.",
         what_to_save_now="Upload the Form I-797 receipt or approval notice or another clear copy showing the I-130 receipt number.",
-        default_applicability="conditional",
         when_all=("concurrent_filing_eligible", "i130_already_filed"),
         conditional_reason="Needed when Form I-485 is filed after Form I-130 has already been submitted.",
     ),

@@ -70,6 +70,23 @@ def test_generate_checklist_marks_core_forms_required():
     assert codes_to_applicability["translation_certification"] == "conditional"
 
 
+def test_a_started_i131_is_on_the_checklist_unless_declined():
+    session = make_session()
+    case = create_case(session)
+    intake = {key: value for key, value in standard_intake_payload().items() if key != "wants_i131"}
+
+    def i131_applicability() -> str:
+        return next(item.applicability for item in generate_checklist(session, case.id)[0] if item.code == "form_i131")
+
+    upsert_intake_step(session, case.id, "baseline", intake)
+    assert i131_applicability() == "not_applicable"
+    # The packet prints a started I-131, so its fee has to follow.
+    upsert_intake_step(session, case.id, "form_ingestion:i131:page", {"answers": {"beneficiary_last_name": "Garcia"}})
+    assert i131_applicability() != "not_applicable"
+    upsert_intake_step(session, case.id, "baseline", {**intake, "wants_i131": False})
+    assert i131_applicability() == "not_applicable"
+
+
 def test_generate_checklist_switches_to_receipt_when_i130_already_filed():
     session = make_session()
     case = create_case(session)
@@ -87,7 +104,7 @@ def test_generate_checklist_switches_to_receipt_when_i130_already_filed():
     assert facts["i130_already_filed"] is True
     assert codes_to_applicability["form_i130"] == "not_applicable"
     assert codes_to_applicability["form_i130a"] == "not_applicable"
-    assert codes_to_applicability["i130_receipt_notice"] == "conditional"
+    assert codes_to_applicability["i130_receipt_notice"] == "required"
 
 
 def test_generate_checklist_groups_pending_i130_relationship_evidence_with_i485():

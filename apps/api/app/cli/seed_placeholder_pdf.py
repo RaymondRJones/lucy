@@ -9,8 +9,8 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.content.packet_ordering import (
+    I130_SECTION_UPLOAD_CODES,
     I131_SECTION_UPLOAD_CODES,
-    I485_PACKET_EXCLUDED_UPLOAD_CODES,
     I485_PACKET_PAYMENT_UPLOAD_CODES,
     I485_SECTION_UPLOAD_CODES,
     I765_SECTION_UPLOAD_CODES,
@@ -27,6 +27,8 @@ def packet_section_for_checklist_code(code: str | None) -> str:
     if code == "form_g1145":
         return "Form G-1145"
     matching_sections: list[str] = []
+    if code in I130_SECTION_UPLOAD_CODES:
+        matching_sections.append("I-130")
     if code in I485_SECTION_UPLOAD_CODES:
         matching_sections.append("I-485")
     if code in I864_SECTION_UPLOAD_CODES:
@@ -40,8 +42,6 @@ def packet_section_for_checklist_code(code: str | None) -> str:
     if matching_sections:
         suffix = "section" if len(matching_sections) == 1 else "sections"
         return f"{' / '.join(matching_sections)} {suffix}"
-    if code in I485_PACKET_EXCLUDED_UPLOAD_CODES:
-        return "Additional uploaded documents"
     return "Additional uploaded documents"
 
 

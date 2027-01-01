@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 
 from app.models.entities import QAIssue
 from app.services.filing_validation import validate_case_filings
-from app.services.form_ingestion import get_form_state
 
 if TYPE_CHECKING:
     from app.services.rules.qa import QARuleContext
@@ -164,8 +163,6 @@ class FilingReview:
         i485_value, other_value = finding["actual"], finding["expected"]
         if finding["code"].endswith("_cross_form_mismatch"):
             i485_value, other_value = other_value, i485_value
-        if field_key in ADDRESS_FACTS and self._is_mailing_value(other_value):
-            return
         if not self._is_new("fact", field_key):
             return
         yield self._issue(
@@ -175,16 +172,6 @@ class FilingReview:
                 f"Form I-485 has '{i485_value}', but your other saved answers have '{other_value}'. "
                 "Correct whichever is wrong so every form shows the same information."
             ),
-        )
-
-    def _is_mailing_value(self, value: Any) -> bool:
-        # Forms I-765 and I-131 save their mailing address as the shared current address, so a mailing PO Box there
-        # does not conflict with the physical address on Form I-485.
-        return any(
-            str(answer).strip().casefold() == str(value).strip().casefold()
-            for form_key in ("i765", "i131")
-            for key, answer in get_form_state(self._context.session, self._context.case_id, form_key)["answers"].items()
-            if key.startswith("beneficiary_mailing_")
         )
 
     def _uploaded_mismatch_issue(self, finding: dict[str, Any]) -> QAIssue:

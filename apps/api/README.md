@@ -4,12 +4,8 @@ FastAPI backend for Lucy, the local marriage-based I-485 packet workflow.
 
 ## Run
 
-```bash
-python3.13 -m venv .venv313
-source .venv313/bin/activate
-python3.13 -m pip --python .venv313/bin/python install -e .[dev]
-uvicorn app.main:app --reload --port 8000
-```
+Follow [Local development](../../README.md#local-development) in the root README, then run `npm run dev:api` from
+the repository root.
 
 ## Main capabilities
 
@@ -24,7 +20,7 @@ uvicorn app.main:app --reload --port 8000
 
 ```bash
 cd /path/to/lucy
-./.venv313/bin/python -m app.cli.ingest_evidence --path MARRIAGE_EVIDENCE
+npm run ingest:evidence
 ```
 
 Optional flags:

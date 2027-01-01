@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.content.i485_questionnaire import EYE_COLOR_OPTIONS, HAIR_COLOR_OPTIONS
+from app.content.i485_questionnaire import (
+    ADDRESS_HISTORY_FIELDS,
+    EMPLOYMENT_HISTORY_FIELDS,
+    EYE_COLOR_OPTIONS,
+    HAIR_COLOR_OPTIONS,
+)
 
 I130_QUESTIONNAIRE_VERSION = "i130-04-01-24-marriage-v2"
 I130A_QUESTIONNAIRE_VERSION = "i130a-04-01-24-spouse-v2"
@@ -51,6 +56,15 @@ MARITAL_STATUS_OPTIONS = [
     {"value": "annulled", "label": "Annulled"},
 ]
 
+# Form I-130 Part 3, Items 5-6 also print these boxes.
+I130_EYE_COLOR_OPTIONS = [
+    *EYE_COLOR_OPTIONS,
+    {"value": "maroon", "label": "Maroon"},
+    {"value": "pink", "label": "Pink"},
+    {"value": "unknown_other", "label": "Unknown or other"},
+]
+I130_HAIR_COLOR_OPTIONS = [*HAIR_COLOR_OPTIONS, {"value": "unknown_other", "label": "Unknown or other"}]
+
 YES_NO_UNKNOWN_OPTIONS = [
     {"value": "yes", "label": "Yes"},
     {"value": "no", "label": "No"},
@@ -85,6 +99,7 @@ def q(
     risk_code: str | None = None,
     help_text: str | None = None,
     entry_fields: list[dict[str, Any]] | None = None,
+    alternate_value: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": question_id,
@@ -99,6 +114,7 @@ def q(
         "risk_code": risk_code,
         "help_text": help_text,
         "entry_fields": entry_fields or [],
+        "alternate_value": alternate_value,
     }
 
 
@@ -271,8 +287,8 @@ I130_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("petitioner_height_feet", "Petitioner height: feet", "number", pdf_ref="Part 3, Item 3", db_path="intake.petitioner_height_feet"),
             q("petitioner_height_inches", "Petitioner height: inches", "number", pdf_ref="Part 3, Item 3", db_path="intake.petitioner_height_inches"),
             q("petitioner_weight_pounds", "Petitioner weight in pounds", "number", pdf_ref="Part 3, Item 4", db_path="intake.petitioner_weight_pounds"),
-            q("petitioner_eye_color", "Petitioner eye color", "select", pdf_ref="Part 3, Item 5", db_path="intake.petitioner_eye_color", options=EYE_COLOR_OPTIONS),
-            q("petitioner_hair_color", "Petitioner hair color", "select", pdf_ref="Part 3, Item 6", db_path="intake.petitioner_hair_color", options=HAIR_COLOR_OPTIONS),
+            q("petitioner_eye_color", "Petitioner eye color", "select", pdf_ref="Part 3, Item 5", db_path="intake.petitioner_eye_color", options=I130_EYE_COLOR_OPTIONS),
+            q("petitioner_hair_color", "Petitioner hair color", "select", pdf_ref="Part 3, Item 6", db_path="intake.petitioner_hair_color", options=I130_HAIR_COLOR_OPTIONS),
         ],
     },
     {
@@ -337,7 +353,7 @@ I130_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_class_of_admission", "Beneficiary class of admission", "text", required=False, pdf_ref="Part 4, Item 21.a", db_path="intake.beneficiary_class_of_admission"),
             q("beneficiary_i94_number", "Beneficiary I-94 arrival-departure record number", "text", required=False, pdf_ref="Part 4, Item 21.b", db_path="intake.beneficiary_i94_number"),
             q("beneficiary_last_arrival_date", "Beneficiary date of last arrival", "date", required=False, pdf_ref="Part 4, Item 21.c", db_path="intake.beneficiary_last_arrival_date"),
-            q("beneficiary_status_expires_on", "Beneficiary authorized-stay expiration date", "date", required=False, pdf_ref="Part 4, Item 21.d", db_path="intake.beneficiary_status_expires_on"),
+            q("beneficiary_status_expires_on", "Beneficiary authorized-stay expiration date", "date", required=False, pdf_ref="Part 4, Item 21.d", db_path="intake.beneficiary_status_expires_on", alternate_value="D/S"),
             q("beneficiary_passport_number", "Beneficiary passport number", "text", required=False, pdf_ref="Part 4, Item 22", db_path="intake.beneficiary_passport_number"),
             q("beneficiary_travel_document_number", "Beneficiary travel document number", "text", required=False, pdf_ref="Part 4, Item 23", db_path="intake.beneficiary_travel_document_number"),
             q("beneficiary_passport_country", "Country that issued beneficiary passport or travel document", "country", required=False, pdf_ref="Part 4, Item 24", db_path="intake.beneficiary_passport_country"),
@@ -427,7 +443,7 @@ I130A_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_current_zip", "Current ZIP code", "text", required=False, pdf_ref="Part 1, Item 4", db_path="intake.beneficiary_current_zip"),
             q("beneficiary_current_country", "Current country", "country", required=False, pdf_ref="Part 1, Item 4", db_path="intake.beneficiary_current_country"),
             q("beneficiary_address_since", "Date current address began", "date", pdf_ref="Part 1, Item 5", db_path="intake.beneficiary_address_since"),
-            q("beneficiary_prior_address_history", "Prior addresses for the last five years", "address_list", required=False, pdf_ref="Part 1, Items 6-7", db_path="intake.beneficiary_prior_address_history"),
+            q("beneficiary_prior_address_history", "Prior addresses for the last five years", "address_list", required=False, pdf_ref="Part 1, Items 6-7", db_path="intake.beneficiary_prior_address_history", entry_fields=ADDRESS_HISTORY_FIELDS),
             q("beneficiary_recent_foreign_address", "Last address outside the United States of more than one year", "address", required=False, pdf_ref="Part 1, Items 8-9", db_path="intake.beneficiary_recent_foreign_address", entry_fields=FOREIGN_ADDRESS_FIELDS),
         ],
     },
@@ -472,7 +488,7 @@ I130A_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_current_employer_country", "Current employer or school country", "country", required=False, pdf_ref="Part 2, Item 2.h", db_path="intake.beneficiary_current_employer_country"),
             q("beneficiary_current_occupation", "Current occupation", "text", required=False, pdf_ref="Part 2, Item 3", db_path="intake.beneficiary_current_occupation"),
             q("beneficiary_current_employment_from", "Date current employment or school began", "date", required=False, pdf_ref="Part 2, Item 4.a", db_path="intake.beneficiary_current_employment_from"),
-            q("beneficiary_employment_history", "Employment, unemployment, retirement, or school history for the last five years", "textarea", pdf_ref="Part 2, Items 1-10", db_path="intake.beneficiary_employment_history"),
+            q("beneficiary_employment_history", "Employment, unemployment, retirement, or school history for the last five years", "employment_history_list", pdf_ref="Part 2, Items 1-10", db_path="intake.beneficiary_employment_history", entry_fields=EMPLOYMENT_HISTORY_FIELDS),
         ],
     },
     {
@@ -481,7 +497,7 @@ I130A_QUESTIONNAIRE: list[dict[str, Any]] = [
         "pdf_part": "Parts 3-4",
         "local_pdf_pages": [4, 5],
         "questions": [
-            q("beneficiary_current_marital_status", "Beneficiary current marital status", "select", pdf_ref="Simple spouse-beneficiary scope", db_path="intake.beneficiary_current_marital_status", ideal_answer="married", risk_when="not_married", risk_code="outside_niche_marital_status"),
+            q("beneficiary_current_marital_status", "Beneficiary current marital status", "select", pdf_ref="Simple spouse-beneficiary scope", db_path="intake.beneficiary_current_marital_status", options=MARITAL_STATUS_OPTIONS, ideal_answer="married", risk_when="not_married", risk_code="outside_niche_marital_status"),
             q("beneficiary_marriage_count", "Number of times beneficiary has been married", "number", pdf_ref="Simple spouse-beneficiary scope", db_path="intake.beneficiary_marriage_count", ideal_answer=1, risk_when="not_1", risk_code="outside_niche_prior_marriage"),
             q("beneficiary_phone", "Beneficiary daytime phone", "text", required=False, pdf_ref="Part 4, Item 3", db_path="intake.beneficiary_phone"),
             q("beneficiary_mobile_phone", "Beneficiary mobile phone", "text", required=False, pdf_ref="Part 4, Item 4", db_path="intake.beneficiary_mobile_phone"),

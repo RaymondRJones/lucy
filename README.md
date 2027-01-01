@@ -175,6 +175,8 @@ The command will:
 - import documents into the upload registry
 - extract key facts from supported USCIS forms
 - seed the I-485 ingestion questionnaire from a detected uploaded Form I-485
+- keep answers already saved in the case, and list those that differ from the documents under `kept_saved_answers`
+- list files without readable text, such as scans and password-protected PDFs, under `documents_without_text`
 - generate the checklist
 - run QA and readiness scoring
 

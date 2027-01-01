@@ -188,8 +188,10 @@ PRESCREEN_ANSWERS: dict[str, Any] = {
     "relationship_spouse": True,
     "prior_immigration_denials": False,
     "criminal_history": False,
+    "removal_history": False,
+    "last_entry_type": "visa_admitted",
     "intent_timing_snapshot": {
-        "married_before_entry": False,
+        "married_before_entry": True,
         "i130_pending_at_entry": False,
         "days_between_entry_and_filing": 200,
         "plans_changed_after_arrival": True,

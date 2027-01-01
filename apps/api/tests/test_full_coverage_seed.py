@@ -72,9 +72,9 @@ def packet(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]
     return results
 
 
-@pytest.mark.parametrize("form_key", FORM_FILES)
+@pytest.mark.parametrize("form_key", ("i485", *FORM_TEXT_FIELD_MAP))
 def test_every_answer_reaches_the_form(packet, form_key: str) -> None:
-    assert packet[form_key].get("unmapped_answered_questions", []) == []
+    assert packet[form_key]["unmapped_answered_questions"] == []
 
 
 @pytest.mark.parametrize("form_key", ("i485", *FORM_TEXT_FIELD_MAP))

@@ -18,7 +18,9 @@ from app.services.g1450 import (
     generate_case_g1450_packet,
     generate_case_g1450_packet_from_payload,
     generate_g1450_pdf,
+    generate_g1450_pdf_from_payload,
     get_case_g1450_payment_options,
+    validate_g1450_payload,
 )
 from app.services.intake import upsert_intake_step
 
@@ -39,7 +41,7 @@ PAYMENT_PAYLOAD = {
     "credit_card_type": "Visa",
     "credit_card_number": "4111111111111111",
     "expiration_month": "8",
-    "expiration_year": "2028",
+    "expiration_year": "2090",
     "security_code": "123",
     "billing_address": {
         "street_1": "123 Example St",
@@ -113,7 +115,7 @@ def test_generate_g1450_pdf_from_card_json(tmp_path: Path):
                 "credit_card_type": "Visa",
                 "credit_card_number": "4111111111111111",
                 "expiration_month": "8",
-                "expiration_year": "2028",
+                "expiration_year": "2090",
                 "security_code": "123",
                 "billing_address": {
                     "street_1": "123 Example St",
@@ -148,6 +150,24 @@ def test_generate_g1450_pdf_from_card_json(tmp_path: Path):
     assert _page_field_value(reader, "SignatureOfApplicant[0]") in {None, ""}
 
 
+def test_g1450_ticks_floor_and_prints_phone_digits(tmp_path: Path):
+    payload = {
+        **PAYMENT_PAYLOAD,
+        "billing_address": {**PAYMENT_PAYLOAD["billing_address"], "street_2": "3rd Floor"},
+        "daytime_phone_number": "+1 (713) 555-0100",
+    }
+    output = tmp_path / "g1450.pdf"
+    generate_g1450_pdf_from_payload(payload=payload, template_path=require_g1450_template(), output_path=output)
+    reader = PdfReader(output)
+
+    assert _page_field_value(reader, "CCHolderAptSteFlrNumber[0]") == "3rd"
+    assert "FLR" in str(_page_field_value(reader, "CCHolderAptSteFlr_Unit[2]"))
+    assert "APT" not in str(_page_field_value(reader, "CCHolderAptSteFlr_Unit[1]"))
+    assert _page_field_value(reader, "DaytimeTelephoneNumber[0]") == "7135550100"
+    with pytest.raises(ValueError, match="too many digits"):
+        validate_g1450_payload({**payload, "daytime_phone_number": "1234567890123456"})
+
+
 def test_generate_case_g1450_packet_uses_applicable_payable_forms(tmp_path: Path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
@@ -159,7 +179,7 @@ def test_generate_case_g1450_packet_uses_applicable_payable_forms(tmp_path: Path
                 "credit_card_type": "Visa",
                 "credit_card_number": "4111111111111111",
                 "expiration_month": "8",
-                "expiration_year": "2028",
+                "expiration_year": "2090",
                 "security_code": "123",
                 "billing_address": {
                     "street_1": "123 Example St",
@@ -270,7 +290,7 @@ def test_generate_case_g1450_packet_defaults_applicant_name_to_beneficiary(tmp_p
                 "credit_card_type": "Visa",
                 "credit_card_number": "4111111111111111",
                 "expiration_month": "8",
-                "expiration_year": "2028",
+                "expiration_year": "2090",
                 "security_code": "123",
                 "billing_address": {
                     "street_1": "123 Example St",
@@ -542,7 +562,7 @@ def test_generate_case_g1450_packet_can_skip_unselected_forms_without_template(t
                 "credit_card_type": "Visa",
                 "credit_card_number": "4111111111111111",
                 "expiration_month": "8",
-                "expiration_year": "2028",
+                "expiration_year": "2090",
                 "security_code": "123",
                 "billing_address": {
                     "street_1": "123 Example St",
@@ -594,7 +614,7 @@ def test_generate_case_g1450_packet_rejects_selected_forms_not_applicable(tmp_pa
                     "credit_card_type": "Visa",
                     "credit_card_number": "4111111111111111",
                     "expiration_month": "8",
-                    "expiration_year": "2028",
+                    "expiration_year": "2090",
                     "security_code": "123",
                     "billing_address": {
                         "street_1": "123 Example St",

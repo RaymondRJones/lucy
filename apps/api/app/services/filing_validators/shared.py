@@ -149,16 +149,6 @@ def as_float(value: Any) -> float | None:
         return None
 
 
-def as_int(value: Any) -> int | None:
-    """Returns a value as an integer, or None if it is not a number."""
-    if value in (None, ""):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def looks_like_email(value: Any) -> bool:
     """Returns whether a value has the basic shape of an email address."""
     if not value_is_answered(value):

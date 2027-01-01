@@ -321,7 +321,6 @@ PRESCREEN_QUESTIONS: list[dict[str, Any]] = [
         elimination_text="Hidden unless the beneficiary is inside the United States.",
         help_text="The simple adjustment path expects a clear entry record, usually shown by an I-94 and passport evidence.",
         why="Entry evidence drives both checklist items and form answers for the adjustment application.",
-        smart_default_sources=["beneficiary_entered_us_legally"],
     ),
     q(
         "last_entry_details",
@@ -513,12 +512,14 @@ PRESCREEN_QUESTIONS: list[dict[str, Any]] = [
         fields=[
             {"key": "marriage_date", "label": "Marriage date", "type": "date"},
             {"key": "marriage_city", "label": "City or town", "type": "text", "required": False},
-            {"key": "marriage_state_country", "label": "State/country", "type": "text", "required": False},
+            {"key": "marriage_state", "label": "State or province", "type": "text", "required": False},
+            {"key": "marriage_country", "label": "Country", "type": "text", "required": False},
         ],
         field_mappings={
             "marriage_date": "intake.marriage_date",
-            "marriage_city": "intake.marriage_city",
-            "marriage_state_country": "intake.marriage_state_country",
+            "marriage_city": "intake.marriage_place_city",
+            "marriage_state": "intake.marriage_place_state",
+            "marriage_country": "intake.marriage_place_country",
         },
         help_text="This becomes a shared default for I-130, I-130A, I-485, and checklist evidence.",
         why="Several forms ask the same marriage-date question. Saving it once lets Lucy reuse it consistently.",

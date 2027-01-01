@@ -30,7 +30,7 @@ import {
   savePrescreenAnswers,
 } from "@/lib/api";
 import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
-import { forgetFormStatuses, loadFormStatuses, type FormStatuses } from "@/lib/form-status";
+import { forgetFormStatuses, loadFormStatuses, useFormStatusVersion, type FormStatuses } from "@/lib/form-status";
 import { useUnsavedChangesGuard } from "@/lib/unsaved-changes";
 import { packetFormHref, packetFormsForIncluded } from "@/lib/packet-form-flow";
 import type { CaseSummary, PrescreenFlag, PrescreenQuestion, PrescreenQuestionnaire, PrescreenState } from "@/lib/types";
@@ -369,6 +369,7 @@ export function PrescreenWorkspace() {
   const [formStatuses, setFormStatuses] = useState<FormStatuses>({});
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const statusVersion = useFormStatusVersion();
 
   const loadCase = useCallback(async (caseId: string, successMessage: string | null) => {
     try {
@@ -417,14 +418,14 @@ export function PrescreenWorkspace() {
     return () => {
       cancelled = true;
     };
-  }, [caseSummary, prescreen]);
+  }, [caseSummary, statusVersion]);
 
   const visibleQuestions = useMemo(() => prescreen?.evaluation.visible_questions ?? [], [prescreen]);
   const flags = prescreen?.evaluation.flags ?? [];
   const eliminatedForms = prescreen?.evaluation.eliminated_forms ?? [];
   const includedForms = useMemo(() => prescreen?.evaluation.included_forms ?? [], [prescreen?.evaluation.included_forms]);
   const missingQuestions = visibleQuestions.filter((question) => !questionHasAnswer(question, draftAnswers[question.id]));
-  const nextFormOptions = useMemo(() => packetFormsForIncluded(includedForms), [includedForms]);
+  const nextFormOptions = useMemo(() => packetFormsForIncluded(prescreen?.evaluation.included_forms), [prescreen]);
 
   const pages = useMemo<PrescreenPage[]>(() => {
     const bySection = new Map<string, PrescreenQuestion[]>();
@@ -462,7 +463,7 @@ export function PrescreenWorkspace() {
 
   // Unsaved edits on the current page are saved before moving to another page.
   function goToPage(pageId: string) {
-    if (pageId === selectedPage?.id) {
+    if (isPending || pageId === selectedPage?.id) {
       return;
     }
     if (selectedPage) {
@@ -477,27 +478,23 @@ export function PrescreenWorkspace() {
   }
 
   function handleCaseSelect(nextCase: CaseSummary) {
-    startTransition(() => {
-      void loadCase(nextCase.id, `Opened ${nextCase.case_name}.`);
-    });
+    startTransition(() => loadCase(nextCase.id, `Opened ${nextCase.case_name}.`));
   }
 
   function handleCreateCase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    startTransition(() => {
-      void (async () => {
-        try {
-          const created = await createCase({
-            case_name: caseForm.case_name.trim(),
-            petitioner_email: caseForm.petitioner_email.trim() || undefined,
-            beneficiary_email: caseForm.beneficiary_email.trim() || undefined,
-            country_of_focus: caseForm.country_of_focus.trim() || undefined,
-          });
-          await loadCase(created.id, "Case created. Start with the first prescreen page.");
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Case creation failed.");
-        }
-      })();
+    startTransition(async () => {
+      try {
+        const created = await createCase({
+          case_name: caseForm.case_name.trim(),
+          petitioner_email: caseForm.petitioner_email.trim() || undefined,
+          beneficiary_email: caseForm.beneficiary_email.trim() || undefined,
+          country_of_focus: caseForm.country_of_focus.trim() || undefined,
+        });
+        await loadCase(created.id, "Case created. Start with the first prescreen page.");
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Case creation failed.");
+      }
     });
   }
 
@@ -506,33 +503,32 @@ export function PrescreenWorkspace() {
       setMessage("Create or open a case first, then save this prescreen page.");
       return;
     }
+    // A cleared answer is sent as blank, so the saved one is removed.
     const answers = Object.fromEntries(
       selectedPage.questions
         .map((question) => [question.id, normalizeAnswer(question, draftAnswers[question.id])])
-        .filter(([, value]) => hasAnswer(value)),
+        .filter(([, value]) => value !== undefined),
     );
-    startTransition(() => {
-      void (async () => {
-        try {
-          const state = await savePrescreenAnswers(caseSummary.id, answers);
-          setPrescreen(state);
-          setDraftAnswers(state.answers);
-          setIsDirty(false);
-          if (targetPageId) {
-            setSelectedPageId(targetPageId);
-          } else if (moveNext) {
-            const nextPages = Array.from(new Set(state.evaluation.visible_questions.map((question) => question.section)));
-            const currentIndex = nextPages.indexOf(selectedPage.id);
-            setSelectedPageId(nextPages[Math.min(currentIndex + 1, Math.max(nextPages.length - 1, 0))] ?? selectedPage.id);
-            document.getElementById("form-page")?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }
-          forgetFormStatuses(caseSummary.id);
-          setAttemptedPageIds((current) => new Set(current).add(selectedPage.id));
-          setMessage(`Saved "${selectedPage.title}".`);
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Could not save this prescreen page.");
+    startTransition(async () => {
+      try {
+        const state = await savePrescreenAnswers(caseSummary.id, answers);
+        setPrescreen(state);
+        setDraftAnswers(state.answers);
+        setIsDirty(false);
+        if (targetPageId) {
+          setSelectedPageId(targetPageId);
+        } else if (moveNext) {
+          const nextPages = Array.from(new Set(state.evaluation.visible_questions.map((question) => question.section)));
+          const currentIndex = nextPages.indexOf(selectedPage.id);
+          setSelectedPageId(nextPages[Math.min(currentIndex + 1, Math.max(nextPages.length - 1, 0))] ?? selectedPage.id);
+          document.getElementById("form-page")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }
-      })();
+        forgetFormStatuses(caseSummary.id);
+        setAttemptedPageIds((current) => new Set(current).add(selectedPage.id));
+        setMessage(`Saved "${selectedPage.title}".`);
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not save this prescreen page.");
+      }
     });
   }
 
@@ -541,15 +537,13 @@ export function PrescreenWorkspace() {
       setMessage("Create or open a case first.");
       return;
     }
-    startTransition(() => {
-      void (async () => {
-        try {
-          await generateChecklist(caseSummary.id);
-          setMessage("Starter checklist generated from the current prescreen branch.");
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Could not generate the checklist.");
-        }
-      })();
+    startTransition(async () => {
+      try {
+        await generateChecklist(caseSummary.id);
+        setMessage("Starter checklist generated from the current prescreen branch.");
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not generate the checklist.");
+      }
     });
   }
 
@@ -585,8 +579,8 @@ export function PrescreenWorkspace() {
   const statusInfo = STATUS_DISPLAY[status] ?? { label: formatStatus(status), tone: "neutral" as const };
   const skipItems = prescreen ? [...eliminatedForms, ...(prescreen.evaluation.eliminated_questions ?? [])] : [];
   const prescreenComplete = prescreen?.evaluation.completion_pct === 100;
-  const knownStatuses = nextFormOptions.filter((option) => formStatuses[option.formKey]);
-  const allFormsDone = knownStatuses.length === nextFormOptions.length && knownStatuses.every((option) => !formStatuses[option.formKey]?.missing);
+  const formsPaused = prescreenComplete && !nextFormOptions.length;
+  const allFormsDone = !formsPaused && nextFormOptions.every((option) => formStatuses[option.formKey]?.missing === 0);
   // Suggest the first form that still has missing answers, or the first form until statuses load.
   const suggestedFormKey = allFormsDone
     ? null
@@ -631,9 +625,9 @@ export function PrescreenWorkspace() {
               </div>
             ) : null}
 
-            <div className="divide-y divide-line border-y border-line">
+            <fieldset disabled={isPending} className="min-w-0 divide-y divide-line border-y border-line">
               {selectedPage.questions.map((question) => renderQuestionCard(question))}
-            </div>
+            </fieldset>
 
             <PageFooterActions
               onSave={() => saveCurrentPage(false)}
@@ -718,7 +712,7 @@ export function PrescreenWorkspace() {
                   onChange={(event) => setCaseForm((current) => ({ ...current, country_of_focus: event.target.value }))}
                   className={inputClass}
                 />
-                <span className={hintClass}>Used for country-specific document tips, such as birth certificates.</span>
+                <span className={hintClass}>Shown next to this case in your list of saved cases.</span>
               </label>
               <div>
                 <button type="submit" disabled={isPending} className={buttonClass("primary", "lg")}>
@@ -763,14 +757,20 @@ export function PrescreenWorkspace() {
               <SectionHeader
                 id="next-form-heading"
                 eyebrow="Prescreen complete"
-                title={`Your packet needs ${nextFormOptions.length} ${nextFormOptions.length === 1 ? "form" : "forms"}`}
+                title={
+                  formsPaused
+                    ? "Your packet is paused"
+                    : `Your packet needs ${nextFormOptions.length} ${nextFormOptions.length === 1 ? "form" : "forms"}`
+                }
                 description={
-                  allFormsDone
+                  formsPaused
+                    ? prescreen?.evaluation.next_steps.map((step) => `${step.label}. ${step.description}`).join(" ")
+                    : allFormsDone
                     ? "Each one has its required answers. You can still open any form to check or change answers. Next, tick off the checklist."
                     : "Start with the suggested form. Each one opens with the answers you have already given."
                 }
                 actions={
-                  allFormsDone ? (
+                  formsPaused ? null : allFormsDone ? (
                     <Link href={`/manage-tasks?caseId=${encodeURIComponent(caseSummary.id)}`} className={buttonClass("primary", "md")}>
                       Continue to checklist <span aria-hidden="true">{"\u2192"}</span>
                     </Link>
@@ -809,7 +809,7 @@ export function PrescreenWorkspace() {
                           <span className="flex flex-wrap items-center gap-2">
                             <span className="text-base font-semibold text-ink">{option.label}</span>
                             {isSuggested ? <Badge tone="accent">Suggested next</Badge> : null}
-                            {status ? (
+                            {status && status.missing !== null ? (
                               status.missing ? (
                                 <Badge tone="warning">{status.missing} left</Badge>
                               ) : (

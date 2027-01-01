@@ -18,7 +18,16 @@ import {
   QuestionCard,
   SourcesDisclosure,
 } from "@/components/form-workspace";
-import { LoadingState, YesNoControl, Notice, PageHeader, StatusMessage, buttonClass, cardClass, eyebrowClass } from "@/components/ui";
+import {
+  cleanQuestionAnswer,
+  DateControl,
+  hasMeaningfulEntryValue,
+  isStructuredList,
+  RepeatableHistoryControl,
+  SelectControl,
+  StructuredAddressControl,
+} from "@/components/structured-answer-controls";
+import { LoadingState, YesNoControl, PageHeader, StatusMessage, buttonClass, cardClass, eyebrowClass } from "@/components/ui";
 import {
   apiUrl,
   generateI485Pdf,
@@ -89,67 +98,6 @@ function normalizeInputValue(question: I485Question, rawValue: string | boolean 
   return rawValue;
 }
 
-function repeatableEntries(question: I485Question, value: unknown): Record<string, unknown>[] {
-  if (Array.isArray(value)) {
-    return value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object" && !Array.isArray(entry));
-  }
-  if (typeof value === "string" && value.trim()) {
-    const key = question.answer_type === "address_list" ? "line1" : "notes";
-    return [{ [key]: value.trim() }];
-  }
-  return [];
-}
-
-function structuredEntry(value: unknown): Record<string, unknown> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value === "string" && value.trim()) {
-    return { line1: value.trim() };
-  }
-  return {};
-}
-
-function hasMeaningfulEntryValue(value: unknown) {
-  if (value === null || value === undefined || value === "" || value === false) {
-    return false;
-  }
-  if (Array.isArray(value)) {
-    return value.length > 0;
-  }
-  if (typeof value === "object") {
-    return Object.values(value).some(hasMeaningfulEntryValue);
-  }
-  return true;
-}
-
-function cleanQuestionAnswer(question: I485Question, value: unknown) {
-  if (["address_list", "employment_history_list", "benefit_history_list", "entry_list"].includes(question.answer_type)) {
-    const entries = repeatableEntries(question, value).filter((entry) => Object.values(entry).some(hasMeaningfulEntryValue));
-    return entries.length ? entries : undefined;
-  }
-  if (question.answer_type === "address" && question.entry_fields?.length) {
-    const entry = structuredEntry(value);
-    return Object.values(entry).some(hasMeaningfulEntryValue) ? entry : undefined;
-  }
-  return value;
-}
-
-function emptyRepeatableEntry(question: I485Question) {
-  return Object.fromEntries((question.entry_fields ?? []).map((field) => [field.key, field.type === "boolean" ? false : ""]));
-}
-
-function firstForeignSchoolEntry(value: unknown) {
-  const entries = Array.isArray(value)
-    ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object" && !Array.isArray(entry))
-    : [];
-  return entries.find((entry) => {
-    const activityType = String(entry.activity_type ?? "").toLowerCase();
-    const country = String(entry.country ?? "").toLowerCase();
-    return activityType === "school" && country && !["united states", "united states of america", "usa", "us"].includes(country);
-  });
-}
-
 function flagTone(flag: I485Flag) {
   if (flag.severity === "blocking") {
     return "border-red-200 bg-red-50 text-red-950";
@@ -194,223 +142,6 @@ function QuestionHelpButton({ question }: { question: I485Question }) {
   );
 }
 
-function RepeatableHistoryControl({
-  question,
-  value,
-  onChange,
-}: {
-  question: I485Question;
-  value: unknown;
-  onChange: (value: unknown) => void;
-}) {
-  const fields = question.entry_fields ?? [];
-  const entries = repeatableEntries(question, value);
-  // Optional lists start empty so their per-entry required markers do not read as required questions.
-  const visibleEntries = entries.length ? entries : question.required ? [emptyRepeatableEntry(question)] : [];
-  const formEntryLimit = question.form_entry_limit ?? null;
-  const overflowCount = formEntryLimit === null ? 0 : Math.max(0, visibleEntries.length - formEntryLimit);
-
-  function updateEntry(index: number, key: string, nextValue: unknown) {
-    const nextEntries = visibleEntries.map((entry, entryIndex) =>
-      entryIndex === index ? { ...entry, [key]: nextValue } : entry,
-    );
-    onChange(nextEntries);
-  }
-
-  function removeEntry(index: number) {
-    const nextEntries = visibleEntries.filter((_, entryIndex) => entryIndex !== index);
-    onChange(nextEntries.length ? nextEntries : []);
-  }
-
-  return (
-    <div className="grid gap-3">
-      {overflowCount ? (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-950">
-          {overflowCount} {overflowCount === 1 ? "entry" : "entries"} beyond the on-form slot should be reviewed for{" "}
-          {question.overflow_pdf_ref ?? "additional information"}.
-        </p>
-      ) : null}
-      {!visibleEntries.length ? (
-        <p className="rounded-lg border border-dashed border-line-strong px-3 py-2.5 text-sm text-muted">
-          None added. Add an entry only if this applies.
-        </p>
-      ) : null}
-      {visibleEntries.map((entry, index) => {
-        const isOverflow = formEntryLimit !== null && index >= formEntryLimit;
-        return (
-          <div key={index} className="grid gap-3 rounded-lg border border-line bg-white p-3">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">
-                Entry {index + 1}{isOverflow ? " · Part 14" : ""}
-              </p>
-              {visibleEntries.length > 1 || !question.required ? (
-                <button
-                  type="button"
-                  onClick={() => removeEntry(index)}
-                  className={buttonClass("ghost", "sm", "text-red-800 hover:bg-red-50")}
-                >
-                  Remove
-                </button>
-              ) : null}
-            </div>
-            {typeof entry.notes === "string" && entry.notes.trim() && !fields.some((field) => field.key === "notes") ? (
-              <div className="flex items-start justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                <p>
-                  <span className="font-semibold">Saved earlier as free text, and prints in {question.overflow_pdf_ref ?? "additional information"}:</span>{" "}
-                  {entry.notes}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => updateEntry(index, "notes", "")}
-                  className="shrink-0 rounded-lg border border-amber-300 px-3 py-1 font-semibold"
-                >
-                  Remove note
-                </button>
-              </div>
-            ) : null}
-            <div className="grid gap-3 md:grid-cols-2">
-              {fields.map((field) => {
-                const fieldLabel = `${field.label}${field.required ? " *" : ""}`;
-                if (field.type === "textarea") {
-                  return (
-                    <label key={field.key} className="grid gap-1 md:col-span-2">
-                      <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-                      <textarea
-                        value={fieldValue(entry[field.key])}
-                        onChange={(event) => updateEntry(index, field.key, event.target.value)}
-                        rows={2}
-                        className="w-full rounded-lg border border-line-strong bg-white px-3 py-2 text-sm leading-6 text-ink transition-colors hover:border-ink/40"
-                      />
-                    </label>
-                  );
-                }
-                if (field.type === "select") {
-                  return (
-                    <label key={field.key} className="grid gap-1">
-                      <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-                      <select
-                        value={fieldValue(entry[field.key])}
-                        onChange={(event) => updateEntry(index, field.key, event.target.value)}
-                        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-                      >
-                        <option value="">Select</option>
-                        {(field.options ?? []).map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  );
-                }
-                if (field.type === "boolean") {
-                  return (
-                    <label key={field.key} className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink">
-                      <input
-                        type="checkbox"
-                        checked={entry[field.key] === true}
-                        onChange={(event) => updateEntry(index, field.key, event.target.checked)}
-                        className="h-4 w-4 rounded border-ink/30 text-pine"
-                      />
-                      {fieldLabel}
-                    </label>
-                  );
-                }
-                return (
-                  <label key={field.key} className="grid gap-1">
-                    <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-                    <input
-                      type={field.type === "date" ? "date" : "text"}
-                      value={fieldValue(entry[field.key])}
-                      onChange={(event) => updateEntry(index, field.key, event.target.value)}
-                      className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-                    />
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
-      <button
-        type="button"
-        onClick={() => onChange([...visibleEntries, emptyRepeatableEntry(question)])}
-        className={buttonClass("secondary", "sm", "w-fit")}
-      >
-        + Add {visibleEntries.length ? "another entry" : "an entry"}
-      </button>
-    </div>
-  );
-}
-
-export function StructuredAddressControl({
-  question,
-  value,
-  onChange,
-}: {
-  question: I485Question;
-  value: unknown;
-  onChange: (value: unknown) => void;
-}) {
-  const fields = question.entry_fields ?? [];
-  const entry = structuredEntry(value);
-
-  function updateField(key: string, nextValue: unknown) {
-    onChange({ ...entry, [key]: nextValue });
-  }
-
-  return (
-    <div className="grid gap-3 rounded-lg border border-line bg-white p-3 md:grid-cols-2">
-      {fields.map((field) => {
-        const fieldLabel = `${field.label}${field.required ? " *" : ""}`;
-        if (field.type === "select") {
-          return (
-            <label key={field.key} className="grid gap-1">
-              <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-              <select
-                value={fieldValue(entry[field.key])}
-                onChange={(event) => updateField(field.key, event.target.value)}
-                className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-              >
-                <option value="">Select</option>
-                {(field.options ?? []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          );
-        }
-        if (field.type === "boolean") {
-          return (
-            <label key={field.key} className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink">
-              <input
-                type="checkbox"
-                checked={entry[field.key] === true}
-                onChange={(event) => updateField(field.key, event.target.checked)}
-                className="h-4 w-4 rounded border-ink/30 text-pine"
-              />
-              {fieldLabel}
-            </label>
-          );
-        }
-        return (
-          <label key={field.key} className="grid gap-1">
-            <span className="text-sm font-medium text-ink">{fieldLabel}</span>
-            <input
-              type={field.type === "date" ? "date" : "text"}
-              value={fieldValue(entry[field.key])}
-              onChange={(event) => updateField(field.key, event.target.value)}
-              className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-            />
-          </label>
-        );
-      })}
-    </div>
-  );
-}
-
 function QuestionControl({
   question,
   value,
@@ -424,7 +155,7 @@ function QuestionControl({
     return <StructuredAddressControl question={question} value={value} onChange={onChange} />;
   }
 
-  if (["address_list", "employment_history_list", "benefit_history_list", "entry_list"].includes(question.answer_type) && question.entry_fields?.length) {
+  if (isStructuredList(question)) {
     return <RepeatableHistoryControl question={question} value={value} onChange={onChange} />;
   }
 
@@ -433,21 +164,11 @@ function QuestionControl({
   }
 
   if (question.answer_type === "select") {
-    return (
-      <select
-        aria-label={question.label}
-        value={fieldValue(value)}
-        onChange={(event) => onChange(event.target.value)}
-        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-      >
-        <option value="">Select</option>
-        {question.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    );
+    return <SelectControl question={question} value={value} onChange={onChange} />;
+  }
+
+  if (question.answer_type === "date") {
+    return <DateControl question={question} value={value} onChange={onChange} />;
   }
 
   if (question.answer_type === "multi_select") {
@@ -501,7 +222,7 @@ function QuestionControl({
     );
   }
 
-  const inputType = question.answer_type === "date" ? "date" : question.answer_type === "number" ? "number" : "text";
+  const inputType = question.answer_type === "number" ? "number" : "text";
   return (
     <input
       aria-label={question.label}
@@ -531,10 +252,14 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
   const [readiness, setReadiness] = useState("not_loaded");
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  // Answers stay locked until the saved ones have loaded, so a late reply cannot replace what was typed.
+  const [isSynced, setIsSynced] = useState(false);
+  const isBusy = isPending || (Boolean(caseId) && !isSynced);
   const [loadedCaseStateKey, setLoadedCaseStateKey] = useState<string | null>(null);
   const autoSyncKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const storedCaseId = initialCaseId || getSavedCaseId();
     if (storedCaseId) {
       rememberCaseId(storedCaseId);
@@ -554,20 +279,27 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
         .catch(() => setPrescreen(null));
       getI485IngestionState(storedCaseId)
         .then((state) => {
+          if (cancelled) {
+            return;
+          }
           setAnswers(state.answers);
           setAnswerSources(state.answer_sources);
           setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
           setFlags(state.evaluation.flags);
           setCompletionPct(state.evaluation.completion_pct);
           setReadiness(state.evaluation.readiness);
-          return getI485FormFillPreview(storedCaseId);
-        })
-        .then((preview) => {
-          setFillPreview(preview);
-          setLoadedCaseStateKey(stateKey);
+          return getI485FormFillPreview(storedCaseId).then((preview) => {
+            if (!cancelled) {
+              setFillPreview(preview);
+              setLoadedCaseStateKey(stateKey);
+            }
+          });
         })
         .catch((error) => setMessage(error instanceof Error ? error.message : "Could not load saved I-485 answers."));
     }
+    return () => {
+      cancelled = true;
+    };
   }, [initialCaseId]);
 
   useEffect(() => {
@@ -581,6 +313,10 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
     autoSyncKeyRef.current = stateKey;
     importI485FromCaseData(caseId)
       .then((result) => {
+        if (!result.imported_count) {
+          return;
+        }
+        forgetFormStatuses(caseId);
         setAnswers(result.state.answers);
         setAnswerSources(result.state.answer_sources);
         setManualFlags(normalizeManualQuestionFlags(result.state.manual_flags));
@@ -591,12 +327,11 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
           .then((preview) => setFillPreview(preview))
           .catch((error) => setMessage(error instanceof Error ? error.message : "Could not refresh I-485 fill preview."));
         setMessage(
-          result.imported_count
-            ? `Filled in ${result.imported_count} ${result.imported_count === 1 ? "answer" : "answers"} from your other forms. Check them before saving.`
-            : null,
+          `Filled in ${result.imported_count} ${result.imported_count === 1 ? "answer" : "answers"} from your other forms. Check them before saving.`,
         );
       })
-      .catch((error) => setMessage(error instanceof Error ? error.message : "Could not sync I-485 answers from case data."));
+      .catch((error) => setMessage(error instanceof Error ? error.message : "Could not sync I-485 answers from case data."))
+      .finally(() => setIsSynced(true));
   }, [caseId, loadedCaseStateKey]);
 
   function refreshPreview(activeCaseId: string) {
@@ -610,6 +345,9 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
   function applyState(state: I485IngestionState) {
     setAnswers(state.answers);
     setIsDirty(false);
+    if (caseId) {
+      forgetFormStatuses(caseId);
+    }
     setAnswerSources(state.answer_sources);
     setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
     setFlags(state.evaluation.flags);
@@ -663,7 +401,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
 
   // Unsaved edits on the current page are saved before moving to another page.
   function goToPage(pageId: string) {
-    if (pageId === selectedPage?.id) {
+    if (isPending || pageId === selectedPage?.id) {
       return;
     }
     if (selectedPage) {
@@ -675,25 +413,6 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       return;
     }
     setSelectedPageId(pageId);
-  }
-
-  function useHappyPathEmploymentDefaults() {
-    const foreignSchool = firstForeignSchoolEntry(answers.beneficiary_employment_history);
-    setIsDirty(true);
-    setAnswers((current) => ({
-      ...current,
-      beneficiary_employment_history: [
-        {
-          ...emptyRepeatableEntry({ entry_fields: selectedPage?.questions.find((question) => question.id === "beneficiary_employment_history")?.entry_fields ?? [] } as I485Question),
-          activity_type: "unemployment",
-          occupation: "Unemployed",
-          financial_support: "Husband",
-        },
-      ],
-      ...(foreignSchool && !hasMeaningfulEntryValue(current.beneficiary_foreign_employer_or_school)
-        ? { beneficiary_foreign_employer_or_school: [{ ...foreignSchool, outside_us: undefined }] }
-        : {}),
-    }));
   }
 
   function isPageComplete(page: I485QuestionnairePage) {
@@ -719,11 +438,10 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       return;
     }
     const pageAnswers = pageAnswersForSave(selectedPage);
-    startTransition(() => {
-      saveI485Page(caseId, selectedPage.id, pageAnswers, manualFlagsForPage(selectedPage, manualFlags))
+    startTransition(async () => {
+      await saveI485Page(caseId, selectedPage.id, pageAnswers, manualFlagsForPage(selectedPage, manualFlags))
         .then((state) => {
           applyState(state);
-          forgetFormStatuses(caseId);
           setAttemptedPageIds((current) => new Set(current).add(selectedPage.id));
           setMessage(`Saved "${selectedPage.title}".`);
           if (targetPageId) {
@@ -753,8 +471,8 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       nextFlags[question.id] = true;
     }
     setManualFlags(nextFlags);
-    startTransition(() => {
-      saveI485Page(caseId, selectedPage.id, pageAnswersForSave(selectedPage), manualFlagsForPage(selectedPage, nextFlags))
+    startTransition(async () => {
+      await saveI485Page(caseId, selectedPage.id, pageAnswersForSave(selectedPage), manualFlagsForPage(selectedPage, nextFlags))
         .then((state) => {
           applyState(state);
           setMessage(nextFlags[question.id] ? "Marked for later review." : "Removed the manual review mark.");
@@ -763,13 +481,21 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
     });
   }
 
+  // An import returns the stored answers, so anything typed since the last save has to be stored first.
+  async function saveUnsavedAnswers() {
+    if (isDirty && caseId && selectedPage) {
+      await saveI485Page(caseId, selectedPage.id, pageAnswersForSave(selectedPage), manualFlagsForPage(selectedPage, manualFlags));
+    }
+  }
+
   function importFromUpload() {
     if (!caseId) {
       setMessage("Create or open a case first, then return to this I-485 page.");
       return;
     }
-    startTransition(() => {
-      importI485FromUpload(caseId)
+    startTransition(async () => {
+      await saveUnsavedAnswers()
+        .then(() => importI485FromUpload(caseId))
         .then((result) => {
           applyState(result.state);
           setMessage(
@@ -787,8 +513,9 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       setMessage("Create or open a case first, then return to this I-485 page.");
       return;
     }
-    startTransition(() => {
-      importI485FromCaseData(caseId)
+    startTransition(async () => {
+      await saveUnsavedAnswers()
+        .then(() => importI485FromCaseData(caseId))
         .then((result) => {
           applyState(result.state);
           setMessage(
@@ -804,8 +531,8 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
       setMessage("Create or open a case first, then return to this I-485 page.");
       return;
     }
-    startTransition(() => {
-      generateI485Pdf(caseId, { allow_incomplete: true })
+    startTransition(async () => {
+      await generateI485Pdf(caseId, { allow_incomplete: true })
         .then((result) => {
           setGeneratedPdf(result);
           setMessage(`Generated draft I-485 PDF at ${result.generated_pdf}.`);
@@ -853,7 +580,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
                 <button
                   type="button"
                   onClick={importFromCaseData}
-                  disabled={!caseId || isPending}
+                  disabled={!caseId || isBusy}
                   className="rounded-md px-3 py-2 text-left text-sm hover:bg-paper disabled:opacity-50"
                 >
                   <span className="block font-semibold text-ink">Refill from other forms</span>
@@ -862,7 +589,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
                 <button
                   type="button"
                   onClick={importFromUpload}
-                  disabled={!caseId || isPending}
+                  disabled={!caseId || isBusy}
                   className="rounded-md px-3 py-2 text-left text-sm hover:bg-paper disabled:opacity-50"
                 >
                   <span className="block font-semibold text-ink">Read an uploaded I-485</span>
@@ -870,7 +597,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
                 </button>
               </div>
             </details>
-            <button type="button" onClick={generatePdf} disabled={!caseId || isPending} className={buttonClass("secondary", "md")}>
+            <button type="button" onClick={generatePdf} disabled={!caseId || isBusy} className={buttonClass("secondary", "md")}>
               Preview draft PDF
             </button>
           </>
@@ -886,6 +613,8 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
           fieldCount={generatedPdf.field_count}
           mappedCount={generatedPdf.mapped_question_count}
           ready={generatedPdf.ready_for_pdf_generation}
+          warnings={generatedPdf.warnings}
+          unprintedAnswers={generatedPdf.unmapped_answered_questions.map((question) => question.label)}
         />
       ) : null}
 
@@ -952,23 +681,7 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
 
               <ComeBackList items={manualReviewItems} onSelect={goToPage} />
 
-              {selectedPage.questions.some((question) => question.id === "beneficiary_employment_history") ? (
-                <Notice
-                  tone="info"
-                  className="mb-5"
-                  title="Part 4 employment and education history"
-                  actions={
-                    <button type="button" onClick={useHappyPathEmploymentDefaults} className={buttonClass("secondary", "sm")}>
-                      Use sample defaults
-                    </button>
-                  }
-                >
-                  Enter the current U.S. status first. For this sample, that should be unemployment supported by husband, then the
-                  Colombia school belongs in the outside-U.S. school section.
-                </Notice>
-              ) : null}
-
-              <div className="divide-y divide-line border-y border-line">
+              <fieldset disabled={isBusy} className="min-w-0 divide-y divide-line border-y border-line">
                 {selectedPage.questions.map((question) => (
                   <QuestionCard
                     key={question.id}
@@ -994,13 +707,14 @@ export function I485IngestionWorkspace({ initialCaseId }: { initialCaseId?: stri
                     {question.help_text ? <p className="text-xs leading-5 text-muted">{question.help_text}</p> : null}
                   </QuestionCard>
                 ))}
-              </div>
+              </fieldset>
 
               <PageFooterActions
                 onPrevious={pageIndex > 0 ? () => goToPage(questionnaire.pages[pageIndex - 1].id) : undefined}
                 onSave={() => saveCurrentPage(false)}
                 onSaveAndNext={() => saveCurrentPage(true)}
                 isPending={isPending}
+                disabled={isBusy}
                 isDirty={isDirty}
                 hasNext={hasNextPage}
                 nothingEntered={fillPreview?.field_count === 0}

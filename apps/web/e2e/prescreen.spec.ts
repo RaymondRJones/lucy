@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, test } from "./fixtures";
+import { API_URL, createEmptyCase, expect, savePage, test } from "./fixtures";
 
 async function choose(page: Page, question: string, answer: string) {
   await page.getByRole("radiogroup", { name: question }).getByRole("radio", { name: answer, exact: true }).click();
@@ -16,12 +16,61 @@ async function fill(page: Page, answers: Record<string, string>) {
   }
 }
 
-async function savePage(page: Page) {
-  const save = page.getByRole("button", { name: /^Save( page)?$/ });
-  await save.click();
-  // The button goes away once there is nothing left to save.
-  await expect(save).toBeHidden();
-}
+test("a cleared prescreen answer stays cleared", async ({ page, request }) => {
+  const caseId = await createEmptyCase(request, "Cleared Answer Example");
+  const answers = {
+    beneficiary_location: "usa",
+    i130_filing_status: "pending",
+    i130_receipt_number: "MSC0000000000",
+    bona_fide_evidence_categories: ["joint_lease_mortgage"],
+  };
+  expect((await request.post(`${API_URL}/cases/${caseId}/prescreen`, { data: { answers } })).ok()).toBe(true);
+  const formPages = page.getByRole("navigation", { name: "Form pages" });
+  const receipt = page.getByRole("textbox", { name: "What is the I-130 receipt number?" });
+  const lease = page.getByRole("button", { name: "Joint lease or mortgage" });
+
+  await page.goto(`/prescreen?caseId=${caseId}`);
+  await formPages.getByRole("button", { name: "Required forms" }).click();
+  await expect(receipt).toHaveValue("MSC0000000000");
+  await receipt.fill("");
+  await savePage(page);
+  await expect(receipt).toHaveValue("");
+  await formPages.getByRole("button", { name: "Evidence builder" }).click();
+  await expect(lease).toHaveAttribute("aria-pressed", "true");
+  await lease.click();
+  await savePage(page);
+
+  await page.reload();
+  await formPages.getByRole("button", { name: "Required forms" }).click();
+  await expect(receipt).toHaveValue("");
+  await formPages.getByRole("button", { name: "Evidence builder" }).click();
+  await expect(lease).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a case with a denied I-130 is shown as paused, not as needing every form", async ({ page, request }) => {
+  const caseId = await createEmptyCase(request, "Paused Example");
+  const answers = { i130_filing_status: "denied_revoked_withdrawn" };
+  expect((await request.post(`${API_URL}/cases/${caseId}/prescreen`, { data: { answers } })).ok()).toBe(true);
+  await page.route("**/cases/*/prescreen", async (route) => {
+    const response = await route.fetch();
+    const state = await response.json();
+    // Only the finished state matters here, so skip answering every question.
+    state.evaluation = { ...state.evaluation, completion_pct: 100 };
+    await route.fulfill({ response, json: state });
+  });
+  await page.goto(`/prescreen?caseId=${caseId}`);
+  await expect(page.getByRole("heading", { name: "Your packet is paused" })).toBeVisible();
+  await expect(page.getByText(/Your packet needs/)).toHaveCount(0);
+});
+
+test("starting a new packet does not reopen the last case", async ({ page, request }) => {
+  const caseId = await createEmptyCase(request, "Earlier Example");
+  await page.goto(`/prescreen?caseId=${caseId}`);
+  await expect(page.getByLabel(/^Case: Earlier Example/)).toBeVisible();
+  await page.goto("/how-it-works");
+  await page.getByRole("link", { name: "Start a new packet" }).click();
+  await expect(page.getByRole("heading", { name: "Start a new case" })).toBeVisible();
+});
 
 test("a new case goes from the prescreen to a checklist built from its answers", async ({ page }) => {
   await page.goto("/prescreen");

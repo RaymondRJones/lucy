@@ -5,6 +5,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
+import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -199,6 +200,44 @@ def test_filing_validation_inspects_default_blank_i485_pdf_fields():
 
     assert report["forms"][0]["template_path"] == "blank-immigration-documents/i-485.pdf"
     assert report["forms"][0]["template_field_count"] > 0
+
+
+def test_filing_validation_does_not_call_a_printed_yes_no_answer_unmapped():
+    session = make_session()
+    case = create_case(session)
+    answers = {"ever_committed_crime": False}
+    upsert_intake_step(session, case.id, "i485_ingestion:page_10_inadmissibility", {"answers": answers})
+    session.commit()
+
+    codes = issue_codes(validate_case_filings(session, case.id, form_codes=["form_i485"]))
+
+    assert "form_i485_ever_committed_crime_unmapped_pdf_field" not in codes
+
+
+@pytest.mark.parametrize(("category", "is_flagged"), [("other", True), ("c9_pending_i485", False)])
+def test_filing_validation_i765_checks_the_category_on_the_form_page(category, is_flagged):
+    session = make_session()
+    case = create_case(session)
+    answers = {"i765_eligibility_category": category}
+    upsert_intake_step(session, case.id, "form_ingestion:i765:page", {"answers": answers})
+    session.commit()
+
+    codes = issue_codes(validate_case_filings(session, case.id, form_codes=["form_i765"]))
+
+    assert ("form_i765_eligibility_category_not_c9" in codes) is is_flagged
+
+
+def test_filing_validation_i864_reads_address_parts_and_an_unfinished_fee_review():
+    session = make_session()
+    case = create_case(session)
+    facts = {"petitioner_current_address_line1": "123 Sample Street", "reviewed_current_fees": False}
+    upsert_intake_step(session, case.id, "baseline", facts)
+    session.commit()
+
+    codes = issue_codes(validate_case_filings(session, case.id, form_codes=["form_i864"]))
+
+    assert "form_i864_petitioner_current_address_missing_required" not in codes
+    assert "form_i864_fee_review_not_confirmed" in codes
 
 
 def test_filing_validation_flags_recent_i485_address_without_prior_history():
@@ -604,7 +643,7 @@ def test_i130_pdf_payload_maps_core_simple_spouse_case_fields():
             "petitioner_date_of_birth": "1990-01-02",
             "petitioner_country_of_birth": "United States",
             "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_a_number": "ANUMBER_SAMPLE_1",
+            "beneficiary_a_number": "A123456789",
             "beneficiary_first_name": "Avery",
             "beneficiary_last_name": "Garcia",
             "beneficiary_date_of_birth": "2001-11-23",
@@ -623,7 +662,7 @@ def test_i130_pdf_payload_maps_core_simple_spouse_case_fields():
     assert payload.form_code == "form_i130"
     assert payload.text_values["Pt2Line4b_GivenName[0]"] == "Jordan"
     assert payload.text_values["Pt4Line4b_GivenName[0]"] == "Avery"
-    assert payload.text_values["Pt4Line1_AlienNumber[0]"] == "ANUMBER_SAMPLE_1"
+    assert payload.text_values["Pt4Line1_AlienNumber[0]"] == "123456789"
     assert payload.text_values["Pt2Line18_DateOfMarriage[0]"] == "07/20/2025"
     assert payload.text_values["Pt2Line16_NumberofMarriages[0]"] == "1"
     assert payload.checkbox_values["Pt1Line1_Spouse[0]"] == "/Y"
@@ -635,7 +674,7 @@ def test_i130_pdf_payload_maps_core_simple_spouse_case_fields():
 def test_i130a_pdf_payload_maps_core_spouse_biographic_fields():
     payload = build_i130a_pdf_field_payload(
         {
-            "beneficiary_a_number": "ANUMBER_SAMPLE_1",
+            "beneficiary_a_number": "A123456789",
             "beneficiary_first_name": "Avery",
             "beneficiary_last_name": "Garcia",
             "beneficiary_current_address_line1": "385 14th St",

@@ -18,6 +18,7 @@ from app.services.filing_validators.shared import (
     intake_with_form_gaps_filled,
     template_unavailable_issue,
 )
+from app.services.form_ingestion import get_form_state
 from app.services.i485 import get_i485_state
 from app.services.intake import derive_case_facts
 
@@ -102,7 +103,6 @@ def _check_i765_evidence_and_category(
     case_id: UUID,
     session: Session,
     issues: list[dict[str, Any]],
-    merged: dict[str, Any],
     uploads: list[UploadedDocument],
 ) -> None:
     upload_codes = {upload.checklist_item_code for upload in uploads}
@@ -141,7 +141,8 @@ def _check_i765_evidence_and_category(
             )
         )
 
-    if value_is_answered(merged.get("i765_eligibility_category")) and merged.get("i765_eligibility_category") != "c9":
+    category = get_form_state(session, case_id, "i765")["answers"].get("i765_eligibility_category")
+    if value_is_answered(category) and category != "c9_pending_i485":
         issues.append(
             build_issue(
                 form_code="form_i765",
@@ -149,10 +150,10 @@ def _check_i765_evidence_and_category(
                 code="form_i765_eligibility_category_not_c9",
                 title="I-765 eligibility category is outside the standard adjustment-pending path",
                 description="This validator expects category (c)(9) for an adjustment-pending applicant.",
-                source="case_intake",
+                source="i765_questionnaire",
                 field_key="i765_eligibility_category",
-                expected="c9",
-                actual=merged.get("i765_eligibility_category"),
+                expected="c9_pending_i485",
+                actual=category,
             )
         )
 
@@ -180,7 +181,6 @@ class I765FilingValidator:
             case_id=case_id,
             session=session,
             issues=issues,
-            merged=merged,
             uploads=uploads,
         )
 

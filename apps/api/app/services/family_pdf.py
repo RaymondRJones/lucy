@@ -16,18 +16,24 @@ from app.services.case_facts import value_is_answered
 from app.services.pdf_fields import (
     OVERLONG_WARNING,
     add_unit_fields,
+    address_continuation_text,
     as_pdf_date,
     employment_continuation_line,
+    employment_entries_from_value,
     entry_has_content,
+    entry_is_repeated,
     field_length_warning,
     fill_continuation_slots,
     normalize_us_state,
+    normalized_address_for_pdf,
+    number_for_pdf,
     overlong_field_names,
     read_blank_template,
     set_checkbox_values,
     set_text_values,
     unprintable_character_warning,
     use_saved_appearances,
+    weight_digits,
     without_notes,
 )
 
@@ -572,13 +578,27 @@ G1145_TEXT_FIELD_MAP: dict[str, tuple[str, ...]] = {
     "beneficiary_first_name": ("FirstName[0]",),
     "beneficiary_middle_name": ("MiddleName[0]",),
     "beneficiary_email": ("Email[0]",),
-    "beneficiary_mobile_phone": ("MobilePhoneNumber[0]",),
+    # The last answered entry for a field wins.
     "beneficiary_phone": ("MobilePhoneNumber[0]",),
+    "beneficiary_mobile_phone": ("MobilePhoneNumber[0]",),
     "g1145_last_name": ("LastName[0]",),
     "g1145_first_name": ("FirstName[0]",),
     "g1145_middle_name": ("MiddleName[0]",),
     "g1145_email": ("Email[0]",),
     "g1145_mobile_phone": ("MobilePhoneNumber[0]",),
+}
+
+G1145_PHONE_LEFT_BLANK_WARNING = (
+    "The mobile phone box was left blank because the phone number on the case is too long for it. Correct the number."
+)
+
+# Phone boxes that hold more than ten digits, from the templates' field limits.
+PHONE_BOX_LENGTHS = {
+    "Pt4Line14_DaytimePhoneNumber[0]": 15,
+    "Pt4Line15_MobilePhoneNumber[0]": 15,
+    "Pt4Line3_DaytimePhoneNumber1[0]": 13,
+    "Pt4Line4_MobileNumber1[0]": 13,
+    "MobilePhoneNumber[0]": 15,
 }
 
 
@@ -688,7 +708,11 @@ def _field_values_for_text_map(
         value = values.get(field_key)
         if not value_is_answered(value):
             continue
-        pdf_value = _as_pdf_value(field_key, value, date_field_keys)
+        pdf_value = number_for_pdf(field_key, value, PHONE_BOX_LENGTHS.get(field_names[0], 10))
+        if pdf_value is None:
+            pdf_value = _as_pdf_value(field_key, value, date_field_keys)
+        if not pdf_value:
+            continue
         for field_name in field_names:
             text_values[field_name] = pdf_value
         mapped_fields.append(
@@ -767,6 +791,12 @@ def _append_missing_template_fields(
     return sorted(filled_fields - available_fields)
 
 
+def _entry_text(source_key: str, value: Any) -> str:
+    if source_key in {"from", "to"}:
+        return as_pdf_date(value)
+    return normalize_us_state(value) if source_key == "state" else str(value).strip()
+
+
 def _add_i130a_prior_address(
     *,
     values: dict[str, Any],
@@ -775,9 +805,17 @@ def _add_i130a_prior_address(
     mapped_fields: list[dict[str, Any]],
 ) -> None:
     raw = values.get("beneficiary_prior_address_history")
-    if not isinstance(raw, list) or not raw or not isinstance(raw[0], dict):
-        return
-    address = raw[0]
+    if isinstance(raw, list):
+        answered = [entry for entry in raw if isinstance(entry, dict) and entry_has_content(entry)]
+        entries = [normalized_address_for_pdf(entry) for entry in answered if entry_has_content(without_notes(entry))]
+        lines = [address_continuation_text(entry, index) for index, entry in enumerate(entries[1:], start=2)]
+        lines.extend(f"Prior address note: {str(entry['notes']).strip()}" for entry in answered if value_is_answered(entry.get("notes")))
+        continuation = "\n".join(lines)
+    else:
+        # Answers saved before the list was structured are free text.
+        entries = []
+        continuation = str(raw or "").strip()
+    address = entries[0] if entries else {}
     before = set(text_values) | set(checkbox_values)
     add_unit_fields(
         text_values=text_values,
@@ -788,15 +826,23 @@ def _add_i130a_prior_address(
         flr_field="Pt1Line6b_Unit[2]",
         number_field="Pt1Line6b_AptSteFlrNumber[0]",
     )
-    used_fields: list[str] = []
     for source_key, field_name in I130A_PRIOR_ADDRESS_FIELD_MAP.items():
         value = address.get(source_key)
-        if not value_is_answered(value):
-            continue
-        text_values[field_name] = as_pdf_date(value) if source_key in {"from", "to"} else str(value).strip()
-        used_fields.append(field_name)
-    used_fields.extend(sorted((set(text_values) | set(checkbox_values)) - before))
-    if used_fields:
+        if value_is_answered(value):
+            text_values[field_name] = _entry_text(source_key, value)
+    continuation_fields = fill_continuation_slots(
+        text_values=text_values,
+        slots=I130A_PART7_SLOTS,
+        page_number="1",
+        part_number="1",
+        item_number="6",
+        text=continuation,
+        wrap_width=I130A_PART7_WRAP_WIDTH,
+        max_lines=I130A_PART7_MAX_LINES,
+    )
+    used_fields = (set(text_values) | set(checkbox_values)) - before
+    # Left unmapped when Part 7 is full, so the review screen reports the addresses that did not make it onto the form.
+    if used_fields and continuation_fields is not None:
         mapped_fields.append(
             {
                 "field_key": "beneficiary_prior_address_history",
@@ -815,6 +861,7 @@ def _add_i130a_foreign_address(
     address = values.get("beneficiary_recent_foreign_address")
     if not isinstance(address, dict):
         return
+    address = normalized_address_for_pdf(address, force_foreign=True)
     before = set(text_values) | set(checkbox_values)
     add_unit_fields(
         text_values=text_values,
@@ -828,7 +875,7 @@ def _add_i130a_foreign_address(
     for source_key, field_name in I130A_FOREIGN_ADDRESS_FIELD_MAP.items():
         value = address.get(source_key)
         if value_is_answered(value):
-            text_values[field_name] = as_pdf_date(value) if source_key in {"from", "to"} else str(value).strip()
+            text_values[field_name] = _entry_text(source_key, value)
     used_fields = sorted((set(text_values) | set(checkbox_values)) - before)
     if used_fields:
         mapped_fields.append({"field_key": "beneficiary_recent_foreign_address", "pdf_fields": used_fields})
@@ -898,22 +945,46 @@ def _add_i130a_foreign_employer(
     *,
     values: dict[str, Any],
     text_values: dict[str, str],
+    checkbox_values: dict[str, str],
     mapped_fields: list[dict[str, Any]],
 ) -> None:
-    raw = values.get("beneficiary_foreign_employer_or_school")
-    entry = raw[0] if isinstance(raw, list) and raw else raw
-    if isinstance(entry, str):
-        entry = {"name": entry}
-    if not isinstance(entry, dict):
+    entries = employment_entries_from_value(values.get("beneficiary_foreign_employer_or_school"))
+    if not entries:
         return
-    used_fields = []
+    entry = normalized_address_for_pdf(entries[0], force_foreign=True)
+    before = set(text_values) | set(checkbox_values)
+    add_unit_fields(
+        text_values=text_values,
+        checkbox_values=checkbox_values,
+        value=entry.get("line2"),
+        apt_field="Pt3Line2b_Unit[0]",
+        ste_field="Pt3Line2b_Unit[1]",
+        flr_field="Pt3Line2b_Unit[2]",
+        number_field="Pt3Line2b_AptSteFlrNumber[0]",
+    )
     for source_key, field_name in I130A_FOREIGN_EMPLOYER_ROW.items():
         value = entry.get(source_key)
         if value_is_answered(value):
-            text_values[field_name] = as_pdf_date(value) if source_key in {"from", "to"} else str(value).strip()
-            used_fields.append(field_name)
-    if used_fields:
-        mapped_fields.append({"field_key": "beneficiary_foreign_employer_or_school", "pdf_fields": used_fields})
+            text_values[field_name] = _entry_text(source_key, value)
+    history = employment_entries_from_value(values.get("beneficiary_employment_history"))
+    continued = [
+        other
+        for other in entries
+        if (other is not entries[0] or value_is_answered(other.get("notes"))) and not entry_is_repeated(other, history)
+    ]
+    continuation_fields = fill_continuation_slots(
+        text_values=text_values,
+        slots=I130A_PART7_SLOTS,
+        page_number="3",
+        part_number="3",
+        item_number="1",
+        text="\n".join(employment_continuation_line(other) for other in continued),
+        wrap_width=I130A_PART7_WRAP_WIDTH,
+        max_lines=I130A_PART7_MAX_LINES,
+    )
+    used_fields = (set(text_values) | set(checkbox_values)) - before
+    if used_fields and continuation_fields is not None:
+        mapped_fields.append({"field_key": "beneficiary_foreign_employer_or_school", "pdf_fields": sorted(used_fields)})
 
 
 # The form asks for "Unemployed" in the employer name when there is no employer.
@@ -941,7 +1012,7 @@ def _add_i130a_employment_history(
         answered = [entry for entry in raw if isinstance(entry, dict) and value_is_answered(entry)]
         # Free text saved before the list was structured has no row, so it continues in Part 7.
         note_only = [entry for entry in answered if not entry_has_content(without_notes(entry))]
-        entries = [entry for entry in answered if entry_has_content(without_notes(entry))]
+        entries = [normalized_address_for_pdf(entry) for entry in answered if entry_has_content(without_notes(entry))]
         # The questions about the current employer are more specific, so they take the first row and
         # the history's entry for that employer only fills its gaps. Every other job keeps a place.
         current_name = text_values.get(I130A_EMPLOYER_ROWS[0]["name"], "")
@@ -949,8 +1020,9 @@ def _add_i130a_employment_history(
             matching = [entry for entry in entries if _same_employer(entry, current_name)]
             first = matching[0] if matching else {}
             entries = [first, *[entry for entry in entries if entry is not first]]
+        noted = [entry for entry in entries[: len(I130A_EMPLOYER_ROWS)] if value_is_answered(entry.get("notes"))]
         continuation = "\n".join(
-            employment_continuation_line(entry) for entry in [*entries[len(I130A_EMPLOYER_ROWS) :], *note_only]
+            employment_continuation_line(entry) for entry in [*entries[len(I130A_EMPLOYER_ROWS) :], *noted, *note_only]
         )
     else:
         entries = []
@@ -976,12 +1048,7 @@ def _add_i130a_employment_history(
             value = _employer_name(entry) if source_key == "name" else entry.get(source_key)
             if not value_is_answered(value) or field_name in text_values:
                 continue
-            if source_key in {"from", "to"}:
-                text_values[field_name] = as_pdf_date(value)
-            elif source_key == "state":
-                text_values[field_name] = normalize_us_state(value)
-            else:
-                text_values[field_name] = str(value).strip()
+            text_values[field_name] = _entry_text(source_key, value)
             used_fields.append(field_name)
         # An answered current-employer unit already chose a box and number. A second call would check another box.
         if unit_row[3] in text_values:
@@ -1062,9 +1129,9 @@ def _add_i130_biographics(
     checkbox_values.update(selected)
     if selected:
         mapped_fields.append({"field_key": "petitioner_race", "pdf_fields": [name for name, _state in selected]})
-    digits = str(values.get("petitioner_weight_pounds") or "").strip()
-    if digits.isdigit() and len(digits) <= len(I130_WEIGHT_FIELDS):
-        text_values.update(zip(I130_WEIGHT_FIELDS, digits.zfill(len(I130_WEIGHT_FIELDS)), strict=True))
+    digits = weight_digits(values.get("petitioner_weight_pounds"))
+    if digits:
+        text_values.update(zip(I130_WEIGHT_FIELDS, digits, strict=True))
         mapped_fields.append({"field_key": "petitioner_weight_pounds", "pdf_fields": list(I130_WEIGHT_FIELDS)})
 
 
@@ -1116,7 +1183,12 @@ def build_i130a_pdf_field_payload(
         checkbox_values=checkbox_values,
         mapped_fields=mapped_fields,
     )
-    _add_i130a_foreign_employer(values=values, text_values=text_values, mapped_fields=mapped_fields)
+    _add_i130a_foreign_employer(
+        values=values,
+        text_values=text_values,
+        checkbox_values=checkbox_values,
+        mapped_fields=mapped_fields,
+    )
     # Part 7 asks for the name and A-Number at the top of the page; the template does not copy them from Part 1.
     if any(slot[3] in text_values for slot in I130A_PART7_SLOTS):
         for source_field, header_field in I130A_PART7_HEADER_FIELDS.items():
@@ -1300,6 +1372,10 @@ def generate_g1145_pdf(
         raise ValueError(f"form_g1145 PDF template not found: {final_template_path}")
     template = read_blank_template(final_template_path)
     payload = build_g1145_pdf_field_payload(values, set(template.field_names))
+    has_phone = any(
+        value_is_answered(values.get(key)) for key, fields in G1145_TEXT_FIELD_MAP.items() if "MobilePhoneNumber[0]" in fields
+    )
+    phone_left_blank = has_phone and "MobilePhoneNumber[0]" not in payload.text_values
     return _generate_family_pdf_from_payload(
         case_id=case_id,
         form_key="g1145",
@@ -1307,4 +1383,5 @@ def generate_g1145_pdf(
         template_path=final_template_path,
         output_path=output_path,
         output_dir=output_dir,
+        extra_warnings=(G1145_PHONE_LEFT_BLANK_WARNING,) if phone_left_blank else (),
     )

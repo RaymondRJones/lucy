@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { StartPacketLink } from "@/components/start-packet-link";
 import { buttonClass, cardClass, cx, eyebrowClass } from "@/components/ui";
 
 type PublicPageProps = {
@@ -32,9 +33,7 @@ export function PublicPage({ eyebrow, title, description, children }: PublicPage
               </li>
             ))}
           </ul>
-          <Link href="/prescreen" className={buttonClass("primary", "sm", "ml-auto sm:ml-2")}>
-            Start a packet
-          </Link>
+          <StartPacketLink className={buttonClass("primary", "sm", "ml-auto sm:ml-2")}>Start a packet</StartPacketLink>
         </nav>
       </header>
 

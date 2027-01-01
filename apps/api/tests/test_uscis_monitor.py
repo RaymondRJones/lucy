@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from urllib.error import URLError
+
+import pytest
 
 from app.content.fee_schedule import FILING_FEES_SOURCE_URL
 from app.content.packet_mailing import (
@@ -113,3 +116,22 @@ def test_blocked_or_redesigned_pages_are_unreadable_not_silently_fine(tmp_path) 
         "https://www.uscis.gov/g-1450",
     }
     assert "## Could not check" in render_report(report)
+
+
+@pytest.mark.parametrize("error", [RemoteDisconnected("closed"), ConnectionResetError("reset"), IncompleteRead(b"")])
+def test_dropped_connections_are_retried_then_reported_as_unreadable(tmp_path, monkeypatch, error) -> None:
+    attempts: list[str] = []
+
+    def drop(request, timeout):
+        attempts.append(request.full_url)
+        raise error
+
+    monkeypatch.setattr(uscis_monitor, "urlopen", drop)
+    monkeypatch.setattr(uscis_monitor.time, "sleep", lambda _seconds: None)
+    _pages, templates = _current_site(tmp_path)
+
+    report = check_uscis_updates(templates_dir=templates)
+
+    assert report.changes == []
+    assert len(report.unreadable) == report.checked
+    assert len(attempts) == report.checked * uscis_monitor.FETCH_ATTEMPTS

@@ -34,6 +34,13 @@ export async function createEmptyCase(request: APIRequestContext, caseName: stri
   return id;
 }
 
+export async function savePage(page: Page) {
+  const save = page.getByRole("button", { name: /^Save( page)?$/ });
+  await save.click();
+  // The button goes away once there is nothing left to save.
+  await expect(save).toBeHidden();
+}
+
 // Answers the browser confirmation that an action opens, and returns what it asked.
 export async function answerConfirm(page: Page, answer: "accept" | "dismiss", action: () => Promise<void>): Promise<string> {
   const question = page.waitForEvent("dialog").then(async (dialog) => {

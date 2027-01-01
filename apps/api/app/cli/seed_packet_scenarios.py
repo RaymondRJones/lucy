@@ -252,7 +252,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--web-base-url", default="http://localhost:3000")
     parser.add_argument("--no-generate-packets", action="store_true")
-    parser.add_argument("--only", nargs="+", metavar="SLUG", help="Seed only these scenario slugs.")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="SLUG",
+        choices=[scenario.slug for scenario in SCENARIOS],
+        help="Seed only these scenario slugs.",
+    )
     return parser
 
 

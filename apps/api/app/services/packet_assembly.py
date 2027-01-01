@@ -52,7 +52,7 @@ from app.services.i485_pdf import GeneratedI485Pdf, generate_i485_pdf
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.prescreen import get_prescreen_state
 from app.services.upload_links import satisfied_checklist_codes_for_upload
-from app.services.uploads import upload_path
+from app.services.uploads import locked_file_message, upload_path
 
 PACKET_OUTPUT_DIR = settings.generated_dir
 DEFAULT_PACKET_FORMS = I485_PACKET_GENERATED_FORMS
@@ -117,13 +117,6 @@ I485_BONA_FIDE_CODES = {
     "photos_together",
     "affidavits",
 }
-GENERATED_FORM_UPLOAD_CODES = {
-    "form_g1145",
-    "form_i485",
-    "form_i864",
-    "form_i765",
-    "form_i131",
-}
 I130_GENERATED_FORM_UPLOAD_CODES = {"form_i130", "form_i130a"}
 SECTION_INDEX_PURPOSES = {
     "I-485 section": (
@@ -178,6 +171,7 @@ class PacketAssemblyResult:
     included_documents: list[dict[str, Any]]
     skipped_documents: list[dict[str, Any]]
     warnings: list[str]
+    missing_form_labels: list[str]
     mailing_recommendation: dict[str, Any] | None
 
 
@@ -345,14 +339,12 @@ def _insert_pdf_pages(writer: PdfWriter, path: Path, page_index: int) -> int:
     return len(pages)
 
 
-def _normalize_pdf_for_merge(source_path: Path, output_dir: Path, upload_id: UUID) -> Path:
+def _normalize_pdf_for_merge(source_path: Path, output_dir: Path) -> Path:
     executable = shutil.which("pdftocairo")
     if not executable:
         raise ValueError("PDF normalization tool is not available on this machine")
 
-    normalized_dir = output_dir / "normalized_uploads"
-    normalized_dir.mkdir(parents=True, exist_ok=True)
-    normalized_path = normalized_dir / f"{upload_id}-normalized.pdf"
+    normalized_path = output_dir / "normalized.pdf"
     command = [executable, "-pdf", str(source_path), str(normalized_path)]
     completed = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
     if completed.returncode != 0:
@@ -366,13 +358,13 @@ def _normalize_pdf_for_merge(source_path: Path, output_dir: Path, upload_id: UUI
     raise ValueError("PDF normalization did not produce a readable file")
 
 
-def _append_upload_pdf_pages(writer: PdfWriter, path: Path, output_dir: Path, upload_id: UUID) -> int:
+def _append_upload_pdf_pages(writer: PdfWriter, path: Path) -> int:
     try:
         return _append_pdf_pages(writer, path)
     except Exception as original_exc:  # noqa: BLE001 - pypdf raises many types on malformed user PDFs
         try:
-            normalized_path = _normalize_pdf_for_merge(path, output_dir, upload_id)
-            return _append_pdf_pages(writer, normalized_path)
+            with tempfile.TemporaryDirectory() as normalized_dir:
+                return _append_pdf_pages(writer, _normalize_pdf_for_merge(path, Path(normalized_dir)))
         except Exception as normalized_exc:  # noqa: BLE001 - same as above
             raise ValueError(f"{original_exc}; normalization also failed: {normalized_exc}") from normalized_exc
 
@@ -440,17 +432,32 @@ def _is_concurrent_i130(values: dict[str, Any]) -> bool:
     return str(values.get("i130_filing_status") or "").strip().lower() in {"not_filed", "none"}
 
 
+def _is_declined(values: dict[str, Any], form_key: str) -> bool:
+    # Reads the saved answer because case facts cannot tell No from unanswered.
+    return values.get(f"wants_{form_key}") is False
+
+
+def _form_label(form_key: str) -> str:
+    return f"Form {form_key[0].upper()}-{form_key[1:].upper()}"
+
+
+def _failure_reason(exc: Exception) -> str:
+    return locked_file_message(exc) if isinstance(exc, PermissionError) else str(exc)
+
+
 def _packet_form_sequence(
     session: Session,
     case_id: UUID,
+    values: dict[str, Any],
     facts: dict[str, Any],
     concurrent_i130: bool = False,
 ) -> list[str]:
     forms = ["g1145", "i485", "i864"]
-    if facts.get("wants_i765") or _has_answered_form_state(session, case_id, "i765"):
-        forms.append("i765")
-    if facts.get("wants_i131") or _has_answered_form_state(session, case_id, "i131"):
-        forms.append("i131")
+    for form_key in ("i765", "i131"):
+        if _is_declined(values, form_key):
+            continue
+        if facts.get(f"wants_{form_key}") or _has_answered_form_state(session, case_id, form_key):
+            forms.append(form_key)
     if concurrent_i130:
         forms.extend(["i130", "i130a"])
     return forms
@@ -463,21 +470,18 @@ def _generate_packet_form(
     form_key: str,
     values: dict[str, Any],
     allow_incomplete: bool,
-) -> tuple[str, GeneratedFamilyPdf | GeneratedFormPdf | GeneratedI485Pdf]:
+) -> GeneratedFamilyPdf | GeneratedFormPdf | GeneratedI485Pdf:
     if form_key == "g1145":
-        generated = generate_g1145_pdf(case_id=case_id, values=values)
-        return "Form G-1145", generated
+        return generate_g1145_pdf(case_id=case_id, values=values)
     if form_key == "i485":
-        generated = generate_i485_pdf(session=session, case_id=case_id, allow_incomplete=allow_incomplete)
-        return "Form I-485", generated
+        return generate_i485_pdf(session=session, case_id=case_id, allow_incomplete=allow_incomplete)
     if form_key in {"i765", "i131", "i864", "i130", "i130a"}:
-        generated = generate_form_pdf(
+        return generate_form_pdf(
             session=session,
             case_id=case_id,
             form_key=form_key,
             allow_incomplete=allow_incomplete,
         )
-        return f"Form {form_key.upper().replace('I', 'I-', 1)}", generated
     raise ValueError(f"Unsupported packet form: {form_key}")
 
 
@@ -638,7 +642,7 @@ def _append_payment_forms(
     if not selected_codes:
         return
 
-    if uploaded_payment_included and payment_payload is None and selected_payment_checklist_codes is None:
+    if uploaded_payment_included and payment_payload is None:
         return
 
     if payment_payload is None:
@@ -703,24 +707,6 @@ def _upload_sort_key(upload: UploadedDocument) -> tuple[int, datetime]:
     )
 
 
-def _upload_exclusion_reason(
-    upload: UploadedDocument,
-    explicit_upload_selection: bool,
-    generated_form_upload_codes: set[str] | None = None,
-    concurrent_i130: bool = False,
-) -> str | None:
-    code = upload.checklist_item_code or ""
-    if code in (generated_form_upload_codes or set()):
-        return DUPLICATE_FORM_SKIP_REASON
-    if code == "medical_exam_supporting_records":
-        return CIVIL_SURGEON_RECORDS_SKIP_REASON
-    if code in I485_PACKET_EXCLUDED_UPLOAD_CODES and not (concurrent_i130 and code in I130_SECTION_UPLOAD_CODES):
-        return PETITION_MATERIALS_SKIP_REASON
-    if not explicit_upload_selection and code and code not in I485_PACKET_UPLOAD_ORDER:
-        return UNMAPPED_UPLOAD_SKIP_REASON
-    return None
-
-
 def _upload_label(upload: UploadedDocument, checklist_by_code: dict[str, CaseChecklistItem]) -> str:
     item = checklist_by_code.get(upload.checklist_item_code or "")
     if item:
@@ -767,8 +753,9 @@ def _append_generated_form_document(
     skipped_documents: list[dict[str, Any]],
     warnings: list[str],
 ) -> None:
+    label = _form_label(form_key)
     try:
-        label, generated = _generate_packet_form(
+        generated = _generate_packet_form(
             session=session,
             case_id=case_id,
             form_key=form_key,
@@ -793,11 +780,11 @@ def _append_generated_form_document(
     except (ValueError, OSError, PyPdfError) as exc:
         skipped_documents.append(
             _skipped_entry(
-                label=f"Form {form_key.upper()}",
+                label=label,
                 form_key=form_key,
                 section=section,
                 source_type="generated_form",
-                reason=str(exc),
+                reason=_failure_reason(exc),
             )
         )
 
@@ -807,19 +794,13 @@ def _append_upload_document(
     writer: PdfWriter,
     upload: UploadedDocument,
     section: str,
-    output_dir: Path,
     checklist_by_code: dict[str, CaseChecklistItem],
-    explicit_upload_selection: bool,
-    generated_form_upload_codes: set[str] | None,
+    exclusion_reason: str | None,
     included_documents: list[dict[str, Any]],
     skipped_documents: list[dict[str, Any]],
-    concurrent_i130: bool = False,
 ) -> None:
     label = _upload_label(upload, checklist_by_code)
     path = upload_path(upload)
-    exclusion_reason = _upload_exclusion_reason(
-        upload, explicit_upload_selection, generated_form_upload_codes, concurrent_i130
-    )
     if exclusion_reason:
         skipped_documents.append(
             _skipped_entry(
@@ -875,7 +856,7 @@ def _append_upload_document(
         page_count = (
             _append_pdf_pages(writer, image_to_letter_pdf(path))
             if upload.mime_type in IMAGE_TYPES
-            else _append_upload_pdf_pages(writer, path, output_dir, upload.id)
+            else _append_upload_pdf_pages(writer, path)
         )
     except Exception as exc:  # noqa: BLE001 - reported as a skipped document; malformed uploads raise many types
         skipped_documents.append(
@@ -1029,6 +1010,7 @@ def _append_section_index_page(
     section: str,
     item_labels: list[str],
     included_documents: list[dict[str, Any]],
+    warnings: list[str],
 ) -> None:
     purpose = SECTION_INDEX_PURPOSES.get(section)
     if not purpose:
@@ -1040,6 +1022,7 @@ def _append_section_index_page(
         items=item_labels,
         output_dir=output_dir,
     )
+    warnings.extend(generated.warnings)
     page_count = _append_pdf_pages(writer, generated.output_path)
     included_documents.append(
         _document_entry(
@@ -1075,6 +1058,9 @@ FRESH_PAYMENT_SKIP_REASON = "A fresh payment form was generated for this packet,
 DUPLICATE_FORM_SKIP_REASON = (
     "This form is already in the packet, so this uploaded copy was left out to avoid duplicate forms."
 )
+DECLINED_FORM_SKIP_REASON = (
+    "Left out because this case is set not to request this form. To include it, change that prescreen answer."
+)
 CIVIL_SURGEON_RECORDS_SKIP_REASON = "Kept out of the packet because these records are for the civil surgeon."
 PETITION_MATERIALS_SKIP_REASON = (
     "Excluded from this compilation because the packet is centered on I-485, not I-130/I-130A petition materials."
@@ -1091,6 +1077,7 @@ DELIBERATE_SKIP_REASONS = {
     NO_PAYMENT_SKIP_REASON,
     FRESH_PAYMENT_SKIP_REASON,
     DUPLICATE_FORM_SKIP_REASON,
+    DECLINED_FORM_SKIP_REASON,
     CIVIL_SURGEON_RECORDS_SKIP_REASON,
     PETITION_MATERIALS_SKIP_REASON,
     UNMAPPED_UPLOAD_SKIP_REASON,
@@ -1128,16 +1115,17 @@ class _PacketBuilder:
         for upload in self.uploads:
             self.uploads_by_code.setdefault(upload.checklist_item_code or "", []).append(upload)
         if self.include_generated_forms:
-            self.generated_form_upload_codes = GENERATED_FORM_UPLOAD_CODES | (
-                I130_GENERATED_FORM_UPLOAD_CODES if self.concurrent_i130 else set()
-            )
+            self.generated_form_upload_codes = {f"form_{form_key}" for form_key in self.form_sequence}
             self._use_uploads_for_unfinished_forms()
 
     def _use_uploads_for_unfinished_forms(self) -> None:
         """Keeps an uploaded form when Lucy lacks the answers to generate a complete one in its place."""
         sources = choose_form_sources(self.session, self.case_id, self.uploads)
+        # An uploaded I-131 counts even when no one answered whether the case needs it.
+        if "form_i131" in sources.uploads and not _is_declined(self.values, "i131"):
+            self.generated_form_upload_codes.add("form_i131")
         for code in sorted(self.generated_form_upload_codes & set(FORM_KEY_BY_CHECKLIST_CODE)):
-            label = f"Form {FORM_KEY_BY_CHECKLIST_CODE[code].upper().replace('I', 'I-', 1)}"
+            label = _form_label(FORM_KEY_BY_CHECKLIST_CODE[code])
             missing = sources.missing[code]
             if code in sources.uploads:
                 self.form_uploads[code] = sources.uploads[code]
@@ -1156,21 +1144,32 @@ class _PacketBuilder:
                     else f"{label}: this packet uses the form Lucy generated from your answers and leaves out your uploaded copy."
                 )
 
+    def exclusion_reason(self, upload: UploadedDocument) -> str | None:
+        code = upload.checklist_item_code or ""
+        if code in {"form_i765", "form_i131"} and _is_declined(self.values, code.removeprefix("form_")):
+            return DECLINED_FORM_SKIP_REASON
+        # Only the chosen copy of a form is printed.
+        if code in self.generated_form_upload_codes and upload not in self.form_uploads.values():
+            return DUPLICATE_FORM_SKIP_REASON
+        if code == "medical_exam_supporting_records":
+            return CIVIL_SURGEON_RECORDS_SKIP_REASON
+        if code in I485_PACKET_EXCLUDED_UPLOAD_CODES and not (
+            self.concurrent_i130 and code in I130_SECTION_UPLOAD_CODES
+        ):
+            return PETITION_MATERIALS_SKIP_REASON
+        if not self.explicit_upload_selection and code and code not in I485_PACKET_UPLOAD_ORDER:
+            return UNMAPPED_UPLOAD_SKIP_REASON
+        return None
+
     def append_upload(self, upload: UploadedDocument, section: str) -> None:
         _append_upload_document(
             writer=self.writer,
             upload=upload,
             section=section,
-            output_dir=self.output_dir,
             checklist_by_code=self.checklist_by_code,
-            explicit_upload_selection=self.explicit_upload_selection,
-            # Only the chosen copy of a form is printed.
-            generated_form_upload_codes=(
-                set() if upload in self.form_uploads.values() else self.generated_form_upload_codes
-            ),
+            exclusion_reason=self.exclusion_reason(upload),
             included_documents=self.included_documents,
             skipped_documents=self.skipped_documents,
-            concurrent_i130=self.concurrent_i130,
         )
         self.processed_upload_ids.add(upload.id)
 
@@ -1223,6 +1222,7 @@ class _PacketBuilder:
             section=section,
             item_labels=item_labels,
             included_documents=self.included_documents,
+            warnings=self.warnings,
         )
 
     def append_evidence_section(self, form_key: str, section: str, section_codes: tuple[str, ...], form_code: str) -> None:
@@ -1230,6 +1230,9 @@ class _PacketBuilder:
         self.append_section_index(section, tuple(code for code in section_codes if code != form_code))
         for code in section_codes:
             self.append_uploads(code, section)
+
+    def missing_form_labels(self) -> list[str]:
+        return [entry["label"] for entry in self.skipped_documents if entry["source_type"] == "generated_form"]
 
 
 def _starting_packet_warnings() -> list[str]:
@@ -1368,9 +1371,7 @@ def _report_incomplete_uploads(builder: _PacketBuilder) -> None:
         code = upload.checklist_item_code or ""
         if code and builder.uploads_by_code.get(code):
             continue
-        if _upload_exclusion_reason(
-            upload, builder.explicit_upload_selection, builder.generated_form_upload_codes, builder.concurrent_i130
-        ):
+        if builder.exclusion_reason(upload):
             continue
         if not builder.explicit_upload_selection and code and code not in I485_PACKET_UPLOAD_ORDER:
             continue
@@ -1417,7 +1418,15 @@ def _append_closing_warnings(
 ) -> None:
     if any(entry["reason"] == NO_PAYMENT_SKIP_REASON for entry in builder.skipped_documents):
         builder.warnings.append("This packet has no payment form yet. " + NO_PAYMENT_SKIP_REASON)
-    if any(entry["reason"] not in DELIBERATE_SKIP_REASONS for entry in builder.skipped_documents):
+    if missing_form_labels := builder.missing_form_labels():
+        builder.warnings.append(
+            f"This packet is missing {', '.join(missing_form_labels)}. Fix the problem listed for each one and "
+            "assemble the packet again."
+        )
+    if any(
+        entry["reason"] not in DELIBERATE_SKIP_REASONS and entry["source_type"] != "generated_form"
+        for entry in builder.skipped_documents
+    ):
         builder.warnings.append("Some files were skipped because they were missing or unreadable.")
     if state_code and mailing_recommendation is None:
         builder.warnings.append("The selected location was not recognized for USCIS lockbox routing.")
@@ -1467,6 +1476,7 @@ def assemble_packet_pdf(
 
     Raises:
         ValueError: If no document other than a section index could be merged.
+        PermissionError: If the earlier packet or one of its index pages is open in another program.
     """
     values = get_merged_case_intake(session, case_id)
     facts = derive_case_facts(values)
@@ -1500,7 +1510,7 @@ def assemble_packet_pdf(
         include_supporting_evidence=include_supporting_evidence,
         allow_incomplete=allow_incomplete,
         concurrent_i130=concurrent_i130,
-        form_sequence=_packet_form_sequence(session, case_id, facts, concurrent_i130),
+        form_sequence=_packet_form_sequence(session, case_id, values, facts, concurrent_i130),
         explicit_upload_selection=include_upload_ids is not None,
         checklist_by_code=_checklist_lookup(session, case_id),
         uploads=uploads,
@@ -1547,9 +1557,11 @@ def assemble_packet_pdf(
             "Re-save those PDFs from a PDF editor and upload them again."
         )
     output_path = output_dir / f"{case_id}-full-packet.pdf"
+    manifest_path = output_dir / f"{case_id}-full-packet-manifest.json"
+    # A packet without a manifest is treated as holding payment details, so an interrupted run cannot hide them.
+    manifest_path.unlink(missing_ok=True)
     with output_path.open("wb") as handle:
         builder.writer.write(handle)
-    manifest_path = output_dir / f"{case_id}-full-packet-manifest.json"
 
     _append_closing_warnings(builder, state_code=state_code, mailing_recommendation=mailing_recommendation)
     unique_warnings = list(dict.fromkeys(warnings))
@@ -1577,5 +1589,6 @@ def assemble_packet_pdf(
         included_documents=included_documents,
         skipped_documents=builder.skipped_documents,
         warnings=unique_warnings,
+        missing_form_labels=builder.missing_form_labels(),
         mailing_recommendation=mailing_recommendation,
     )

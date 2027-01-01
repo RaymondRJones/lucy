@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import uuid4
 
+from app.content.uscis_requirements import USCIS_REQUIREMENTS
 from app.services.rules.case_facts import CaseFactsContext, CaseFactsRuleEngine
 from app.services.rules.checklist import ChecklistRuleContext, ChecklistRuleEngine
 from app.services.rules.core import RuleEngine, RuleResult
@@ -64,6 +65,39 @@ def test_case_facts_rule_engine_derives_workflow_and_escalation_facts():
     assert facts["country_is_colombia"] is True
     assert facts["complex_case"] is True
     assert facts["escalation_flags"]["unlawful_entry"] is True
+
+
+def test_an_unanswered_entry_is_not_an_unlawful_entry():
+    facts = CaseFactsRuleEngine().evaluate(CaseFactsContext(merged={"beneficiary_location": "usa"}, normalize_country=lambda value: None))
+
+    assert facts["escalation_flags"]["unlawful_entry"] is False
+    assert facts["concurrent_filing_eligible"] is False
+
+
+def test_an_item_that_starts_to_apply_drops_its_not_applicable_status():
+    def status(facts: dict, existing: str, uploads: int) -> str:
+        decisions = ChecklistRuleEngine().evaluate(
+            ChecklistRuleContext(
+                facts=facts,
+                upload_counts={"prior_marriage_termination_records": uploads},
+                existing_status_by_code={"prior_marriage_termination_records": existing},
+            )
+        )
+        return next(item for item in decisions if item.template.code == "prior_marriage_termination_records").completion_status
+
+    assert status({"first_marriage_for_both": True}, "not_started", 0) == "not_applicable"
+    assert status({"first_marriage_for_both": False}, "not_applicable", 0) == "not_started"
+    assert status({"first_marriage_for_both": False}, "not_applicable", 1) == "uploaded"
+
+
+def test_every_required_i130_item_is_listed_on_the_i130_tab():
+    listed = {code for requirement in USCIS_REQUIREMENTS for code in requirement["related_checklist_codes"]}
+    facts = {"petitioner_is_us_citizen": True, "concurrent_filing_eligible": True}
+    decisions = ChecklistRuleEngine().evaluate(ChecklistRuleContext(facts=facts, upload_counts={}, existing_status_by_code={}))
+
+    required = {item.template.code for item in decisions if item.applicability == "required"}
+    # The checklist page shows the two review items on their own.
+    assert required - listed == {"review_current_fees", "review_form_editions"}
 
 
 def test_checklist_rule_engine_groups_pending_i130_relationship_evidence_with_i485():

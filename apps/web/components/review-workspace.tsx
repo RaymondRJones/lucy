@@ -17,9 +17,9 @@ import {
   cx,
 } from "@/components/ui";
 import { generateChecklist, getCase, getChecklist, getPrescreenState, getQa, listUploads, runQa } from "@/lib/api";
-import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
+import { CASE_NOT_FOUND_MESSAGE, getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import { DONE_STATUSES, evidenceAttachment, getSatisfiedChecklistCodes } from "@/lib/evidence";
-import { loadFormStatuses, type FormStatuses } from "@/lib/form-status";
+import { loadFormStatuses, type FormStatus, type FormStatuses } from "@/lib/form-status";
 import { packetFormHref, packetFormOptionForKey, type PacketFormKey } from "@/lib/packet-form-flow";
 import type { CaseSummary, ChecklistItem, PrescreenState, QaIssue, QaResults, UploadRecord } from "@/lib/types";
 
@@ -41,6 +41,9 @@ const FORM_KEYS_BY_CODE: Record<string, PacketFormKey> = {
 
 // Where the user goes to fix an issue: the form it came from, otherwise the checklist.
 function issueFix(issue: QaIssue, caseId: string) {
+  if (issue.code.startsWith("prescreen_")) {
+    return { href: actionHref("/prescreen", caseId), label: "Edit prescreen" };
+  }
   const formKey = issue.checklist_item_code ? FORM_KEYS_BY_CODE[issue.checklist_item_code] : undefined;
   if (formKey) {
     const option = packetFormOptionForKey(formKey);
@@ -123,7 +126,7 @@ export function ReviewWorkspace() {
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [qa, setQa] = useState<QaResults | null>(null);
   const [prescreen, setPrescreen] = useState<PrescreenState | null>(null);
-  const [formStatuses, setFormStatuses] = useState<FormStatuses>({});
+  const [formStatuses, setFormStatuses] = useState<FormStatuses | null>({});
   const [message, setMessage] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   const [acknowledgedIssues, setAcknowledgedIssues] = useState(false);
@@ -139,7 +142,7 @@ export function ReviewWorkspace() {
         getPrescreenState(caseId).catch(() => null),
       ]);
       // Asked only once the case exists; the result is shared with the step bar.
-      const loadedFormStatuses = await loadFormStatuses(caseId).catch(() => ({}) as FormStatuses);
+      const loadedFormStatuses = await loadFormStatuses(caseId).catch(() => null);
       rememberCaseId(caseId);
       const url = new URL(window.location.href);
       url.searchParams.set("caseId", caseId);
@@ -155,7 +158,7 @@ export function ReviewWorkspace() {
       const reason = error instanceof Error ? error.message : "";
       setMessage(
         /not found/i.test(reason)
-          ? "Could not find that case on this computer. It may have been deleted, or the link came from another computer. Open a saved case below."
+          ? CASE_NOT_FOUND_MESSAGE
           : reason || "Could not load this case.",
       );
     } finally {
@@ -175,17 +178,22 @@ export function ReviewWorkspace() {
   const requiredItems = checklist.filter((item) => item.applicability === "required");
   const completedRequired = requiredItems.filter(isDone).length;
   const checklistPct = requiredItems.length ? Math.round((completedRequired / requiredItems.length) * 100) : 0;
-  const flags = prescreen?.evaluation.flags ?? [];
   const missingRequired = requiredItems.filter((item) => !isDone(item));
   const openIssues: QaIssue[] = (qa?.issues ?? [])
     .filter((issue) => !issue.is_resolved)
     .sort((left, right) => severityRank(left.severity) - severityRank(right.severity));
+  // The review checks also report serious prescreen flags, so those are not listed a second time.
+  const flags = (prescreen?.evaluation.flags ?? []).filter(
+    (flag) => !openIssues.some((issue) => issue.code === `prescreen_${flag.code}`),
+  );
   const evidence = evidenceAttachment(checklist, uploads);
   const requiredEvidenceMissing = evidence.missing.filter((item) => item.applicability === "required");
   // A ticked item with no file reads as done but is left out of the printed PDF, so it counts as open.
   const tickedWithoutFile = evidence.missing.filter((item) => item.applicability !== "required" && isDone(item));
   const otherEvidenceMissing = evidence.missing.filter((item) => item.applicability !== "required" && !isDone(item));
   const readinessLabel = qa?.summary.label || caseSummary?.readiness_label || "Not started";
+  // The API returns a computed summary even before the checks have run; only the saved label tells them apart.
+  const checksRan = Boolean(qa) && caseSummary?.readiness_label !== "Not started";
   // With no checklist there is nothing to review yet, so the page must not read as "all clear".
   const notStarted = !checklist.length;
   const prescreenDone = prescreen?.evaluation.completion_pct === 100;
@@ -193,7 +201,7 @@ export function ReviewWorkspace() {
   const startLabel = prescreenDone ? "Continue to forms" : "Continue prescreen";
 
   // The review decides whether a form is complete. Skip forms it already lists, or whose uploaded copy it accepted.
-  const uploadedCodes = qa && readinessLabel !== "Not started" ? uploads.flatMap(getSatisfiedChecklistCodes) : [];
+  const uploadedCodes = checksRan ? uploads.flatMap(getSatisfiedChecklistCodes) : [];
   const formsSettledByReview = new Set(
     [...openIssues.filter((issue) => /^missing_form_|_missing_required_answers$/.test(issue.code)).map((issue) => issue.checklist_item_code), ...uploadedCodes].map(
       (code) => (code ? FORM_KEYS_BY_CODE[code] : undefined),
@@ -201,15 +209,41 @@ export function ReviewWorkspace() {
   );
 
   // Required answers still empty on the forms themselves; a ticked "Completed Form" checklist row does not fill them in.
-  const formsMissing = (Object.entries(formStatuses) as Array<[PacketFormKey, { missing: number } | undefined]>).filter(
-    (entry): entry is [PacketFormKey, { missing: number }] => Boolean(entry[1]?.missing) && !formsSettledByReview.has(entry[0]),
+  const openForms = (Object.entries(formStatuses ?? {}) as Array<[PacketFormKey, FormStatus]>).filter(
+    ([key]) => !formsSettledByReview.has(key),
   );
+  const formsMissing = openForms.flatMap(([key, { missing }]) => (missing ? [[key, { missing }] as const] : []));
+  const uncheckedForms = openForms.filter(([, status]) => status.missing === null).map(([key]) => packetFormOptionForKey(key)?.label ?? key);
   const formAnswersMissing = formsMissing.reduce((sum, [, status]) => sum + status.missing, 0);
 
   // Every count on this page comes from this one list, so the headline always matches the rows below it.
   const openItems: OpenItem[] = notStarted
     ? []
     : [
+        ...(checksRan
+          ? []
+          : [
+              {
+                key: "checks",
+                tone: "danger" as const,
+                tag: "Blocking",
+                title: "The review checks have not run yet",
+                body: "Select Run checks above. Lucy then compares your answers, forms, and attached files.",
+                action: null,
+              },
+            ]),
+        ...(!formStatuses || uncheckedForms.length
+          ? [
+              {
+                key: "unchecked-forms",
+                tone: "danger" as const,
+                tag: "Blocking",
+                title: `Lucy could not check ${uncheckedForms.length ? uncheckedForms.join(", ") : "the forms"} for empty answers`,
+                body: "Reload this page to try again.",
+                action: null,
+              },
+            ]
+          : []),
         ...(formsMissing.length && caseSummary
           ? [
               {
@@ -305,7 +339,7 @@ export function ReviewWorkspace() {
   const qaBlockingCount = openIssues.filter((issue) => severityTone(issue.severity) === "danger").length;
   // Blocking review issues and unfinished required checklist items lock the way to print. Missing files are
   // attached on the Print packet step itself, which will not assemble without them unless the user confirms paper copies.
-  const hardBlocked = qaBlockingCount > 0 || missingRequired.length > 0 || formAnswersMissing > 0;
+  const hardBlocked = !checksRan || !formStatuses || uncheckedForms.length > 0 || qaBlockingCount > 0 || missingRequired.length > 0 || formAnswersMissing > 0;
   const onlyFilesOpen = openItems.every((item) => item.key === "files" || item.key === "ticked") && attentionCount > 0;
   const canContinue = !notStarted && !attentionCount && !/^not (ready|started)/i.test(readinessLabel);
   const headline = notStarted
@@ -320,14 +354,14 @@ export function ReviewWorkspace() {
             ? "Forms and evidence are ready"
             : readinessLabel;
   const summary = notStarted
-    ? "Lucy builds the checklist from your prescreen and form answers. Finish those first, then come back to check the packet."
+    ? "The checklist comes from your prescreen and form answers. Finish those first, then build it here to check the packet."
     : attentionCount
       ? hardBlocked
         ? `Finish the blocking items below before you print${taskBreakdown ? `: ${taskBreakdown}` : ""}.`
         : onlyFilesOpen
           ? `Attach the ${requiredEvidenceMissing.length + tickedWithoutFile.length === 1 ? "missing file" : "missing files"} on the Print packet step, where you also add payment and the mailing address. Or add paper copies.`
           : "Check each item below before you print."
-      : qa?.summary.explanation || "Run the review checks to look for missing answers and mismatches.";
+      : (qa?.summary.explanation ?? "");
   const statusTone: "danger" | "warning" | "success" | "neutral" = notStarted
     ? "neutral"
     : blockingCount
@@ -340,25 +374,21 @@ export function ReviewWorkspace() {
   const evidenceTotal = evidence.attached.length + evidence.missing.length;
 
   function handleCaseSelect(nextCase: CaseSummary) {
-    startTransition(() => {
-      void loadCase(nextCase.id, `Opened ${nextCase.case_name}.`);
-    });
+    startTransition(() => loadCase(nextCase.id, `Opened ${nextCase.case_name}.`));
   }
 
   function handleGenerateChecklist() {
     if (!caseSummary) {
       return;
     }
-    startTransition(() => {
-      void (async () => {
-        try {
-          const generated = await generateChecklist(caseSummary.id);
-          setChecklist(generated.items);
-          setMessage("Checklist rebuilt from the saved answers.");
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Could not generate the checklist.");
-        }
-      })();
+    startTransition(async () => {
+      try {
+        const generated = await generateChecklist(caseSummary.id);
+        setChecklist(generated.items);
+        setMessage("Checklist rebuilt from the saved answers.");
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not generate the checklist.");
+      }
     });
   }
 
@@ -366,19 +396,17 @@ export function ReviewWorkspace() {
     if (!caseSummary) {
       return;
     }
-    startTransition(() => {
-      void (async () => {
-        try {
-          const results = await runQa(caseSummary.id);
-          setQa(results);
-          setCaseSummary((current) =>
-            current ? { ...current, readiness_label: results.summary.label, readiness_score: results.summary.score } : current,
-          );
-          setMessage("Review checks finished.");
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Could not run review checks.");
-        }
-      })();
+    startTransition(async () => {
+      try {
+        const results = await runQa(caseSummary.id);
+        setQa(results);
+        setCaseSummary((current) =>
+          current ? { ...current, readiness_label: results.summary.label, readiness_score: results.summary.score } : current,
+        );
+        setMessage("Review checks finished.");
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not run review checks.");
+      }
     });
   }
 
@@ -449,7 +477,7 @@ export function ReviewWorkspace() {
                 ) : null}
                 {notStarted ? null : (
                   <button type="button" onClick={handleRunQa} disabled={isPending} className={buttonClass("secondary", "md")}>
-                    {isPending ? "Checking..." : "Run checks again"}
+                    {isPending ? "Checking..." : checksRan ? "Run checks again" : "Run checks"}
                   </button>
                 )}
               </div>
@@ -586,11 +614,11 @@ export function ReviewWorkspace() {
                       </button>
                     }
                   >
-                    Nothing to check yet. Lucy builds the checklist on its own as you save prescreen and form answers.
+                    Nothing to check yet. Build the checklist once; after that it updates as you save prescreen and form answers.
                   </Notice>
                 ) : (
-                  <Notice tone={qa ? "success" : "neutral"} className="mt-4">
-                    {qa ? "Nothing open. The review checks found no issues and every required file is attached." : "Run review checks to look for issues."}
+                  <Notice tone="success" className="mt-4">
+                    Nothing open. The review checks found no issues and every required file is attached.
                   </Notice>
                 )}
                 {otherEvidenceMissing.length ? (

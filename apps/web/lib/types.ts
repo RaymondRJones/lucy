@@ -281,6 +281,8 @@ export type I485Question = {
   } | null;
   entry_fields?: I485QuestionEntryField[];
   form_entry_limit?: number | null;
+  allow_other?: boolean;
+  alternate_value?: string | null;
   overflow_pdf_ref?: string | null;
 };
 
@@ -538,6 +540,7 @@ export type PacketAssemblyResponse = {
   total_page_count: number;
   included_documents: PacketAssemblyDocument[];
   skipped_documents: PacketAssemblySkippedDocument[];
+  missing_form_labels: string[];
   warnings: string[];
   mailing_recommendation: PacketMailingRecommendation | null;
 };

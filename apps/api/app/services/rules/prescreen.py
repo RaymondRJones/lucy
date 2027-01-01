@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.content.prescreen import PRESCREEN_QUESTIONS, PRESCREEN_SOURCES, PRESCREEN_VERIFIED_ON, PRESCREEN_VERSION
+from app.content.uscis_requirements import USCIS_REQUIREMENT_BY_CHECKLIST_CODE
 from app.models.entities import utcnow
 from app.services.case_facts import value_is_answered
 from app.services.rules.core import RuleEngine, RuleResult
@@ -212,7 +213,7 @@ class I130FilingBranchRule:
             state.eliminated_forms.extend(
                 {
                     "form_code": form_code,
-                    "label": form_code.replace("form_", "Form ").upper(),
+                    "label": USCIS_REQUIREMENT_BY_CHECKLIST_CODE[form_code]["label"],
                     "reason": "Paused because the I-130 status needs review before packet generation.",
                 }
                 for form_code in paused_forms

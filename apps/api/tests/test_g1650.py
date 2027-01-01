@@ -118,7 +118,7 @@ def test_packet_request_rejects_two_payment_methods():
         "credit_card_type": "Visa",
         "credit_card_number": "4111111111111111",
         "expiration_month": "01",
-        "expiration_year": "2030",
+        "expiration_year": "2090",
         "security_code": "123",
         "billing_address": {"street_1": "1 Main St", "city": "Oakland", "state": "CA", "postal_code": "94612"},
     }

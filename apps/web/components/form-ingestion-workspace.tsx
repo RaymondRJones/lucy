@@ -18,7 +18,14 @@ import {
   QuestionCard,
   SourcesDisclosure,
 } from "@/components/form-workspace";
-import { StructuredAddressControl } from "@/components/i485-ingestion-workspace";
+import {
+  cleanQuestionAnswer,
+  DateControl,
+  isStructuredList,
+  RepeatableHistoryControl,
+  SelectControl,
+  StructuredAddressControl,
+} from "@/components/structured-answer-controls";
 import {
   apiUrl,
   generateFormPdf,
@@ -131,12 +138,6 @@ const US_STATE_NAME_TO_CODE = new Map(
   US_STATE_OPTIONS.map((option) => [option.label.toLowerCase().replace(/[^a-z]/g, ""), option.value]),
 );
 
-const ADDRESS_STATE_QUESTION_IDS = new Set([
-  "beneficiary_mailing_state",
-  "beneficiary_physical_state",
-  "petitioner_current_state",
-]);
-
 type AddressQuestionGroup = {
   id: string;
   title: string;
@@ -213,7 +214,8 @@ function normalizeUsStateCode(value: unknown) {
 }
 
 function isAddressStateQuestion(question: FormQuestion) {
-  return ADDRESS_STATE_QUESTION_IDS.has(question.id);
+  // The place of marriage can be a foreign province, so it stays free text.
+  return question.id.endsWith("_state") && question.id !== "marriage_place_state";
 }
 
 function isPositiveIntegerQuestion(question: FormQuestion) {
@@ -227,6 +229,10 @@ function normalizeQuestionAnswerForSave(question: FormQuestion, value: unknown) 
   if (isPositiveIntegerQuestion(question)) {
     const digits = fieldValue(value).replace(/\D/g, "");
     return digits ? Number(digits) : "";
+  }
+  // Text saved before a question became a list is sent back unchanged.
+  if (isStructuredList(question) && typeof value !== "string") {
+    return cleanQuestionAnswer(question, value);
   }
   return value;
 }
@@ -345,21 +351,11 @@ function QuestionControl({
   }
 
   if (question.answer_type === "select") {
-    return (
-      <select
-        aria-label={question.label}
-        value={fieldValue(value)}
-        onChange={(event) => onChange(event.target.value)}
-        className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
-      >
-        <option value="">Select</option>
-        {question.options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    );
+    return <SelectControl question={question} value={value} onChange={onChange} />;
+  }
+
+  if (question.answer_type === "date") {
+    return <DateControl question={question} value={value} onChange={onChange} />;
   }
 
   if (question.answer_type === "multi_select") {
@@ -384,14 +380,17 @@ function QuestionControl({
   }
 
   if (isAddressStateQuestion(question)) {
+    const stateCode = normalizeUsStateCode(value);
+    const unknownState = stateCode ? "" : fieldValue(value);
     return (
       <select
         aria-label={question.label}
-        value={normalizeUsStateCode(value)}
+        value={stateCode || unknownState}
         onChange={(event) => onChange(event.target.value)}
         className="h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40"
       >
         <option value="">Select</option>
+        {unknownState ? <option value={unknownState}>{unknownState} (not a U.S. state)</option> : null}
         {US_STATE_OPTIONS.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -419,6 +418,10 @@ function QuestionControl({
     return <StructuredAddressControl question={question} value={value} onChange={onChange} />;
   }
 
+  if (isStructuredList(question)) {
+    return <RepeatableHistoryControl question={question} value={value} onChange={onChange} />;
+  }
+
   if (["textarea", "address", "address_list"].includes(question.answer_type)) {
     return (
       <textarea
@@ -431,7 +434,7 @@ function QuestionControl({
     );
   }
 
-  const inputType = question.answer_type === "date" ? "date" : question.answer_type === "number" ? "number" : "text";
+  const inputType = question.answer_type === "number" ? "number" : "text";
   return (
     <input
       aria-label={question.label}
@@ -450,7 +453,7 @@ export function FormIngestionWorkspace({
   initialCaseId?: string;
   initialFormKey?: string;
 }) {
-  const [formKey] = useState(normalizeFormKey(initialFormKey));
+  const formKey = normalizeFormKey(initialFormKey);
   const [caseId, setCaseId] = useState<string | null>(null);
   const [questionnaire, setQuestionnaire] = useState<FormQuestionnaire | null>(null);
   const [selectedPageId, setSelectedPageId] = useState<string>("");
@@ -468,6 +471,9 @@ export function FormIngestionWorkspace({
   const [readiness, setReadiness] = useState("not_loaded");
   const [message, setMessage] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  // Answers stay locked until the saved ones have loaded, so a late reply cannot replace what was typed.
+  const [isSynced, setIsSynced] = useState(false);
+  const isBusy = isPending || (Boolean(caseId) && !isSynced);
   const [loadedCaseStateKey, setLoadedCaseStateKey] = useState<string | null>(null);
   const autoSyncKeyRef = useRef<string | null>(null);
   const canGeneratePdf = Boolean(questionnaire?.local_template_pdf);
@@ -504,6 +510,7 @@ export function FormIngestionWorkspace({
     if (!caseId) {
       return;
     }
+    let cancelled = false;
     const stateKey = `${caseId}:${formKey}`;
     setLoadedCaseStateKey(null);
     getPrescreenState(caseId)
@@ -511,19 +518,26 @@ export function FormIngestionWorkspace({
       .catch(() => setPrescreen(null));
     getFormIngestionState(caseId, formKey)
       .then((state) => {
+        if (cancelled) {
+          return;
+        }
         setAnswers(state.answers);
         setAnswerSources(state.answer_sources);
         setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
         setFlags(state.evaluation.flags);
         setCompletionPct(state.evaluation.completion_pct);
         setReadiness(state.evaluation.readiness);
-        return getFormFillPreview(caseId, formKey);
-      })
-      .then((preview) => {
-        setFillPreview(preview);
-        setLoadedCaseStateKey(stateKey);
+        return getFormFillPreview(caseId, formKey).then((preview) => {
+          if (!cancelled) {
+            setFillPreview(preview);
+            setLoadedCaseStateKey(stateKey);
+          }
+        });
       })
       .catch((error) => setMessage(error instanceof Error ? error.message : "Could not load saved form answers."));
+    return () => {
+      cancelled = true;
+    };
   }, [caseId, formKey]);
 
   useEffect(() => {
@@ -537,6 +551,10 @@ export function FormIngestionWorkspace({
     autoSyncKeyRef.current = stateKey;
     importFormFromCaseData(caseId, formKey)
       .then((result) => {
+        if (!result.imported_count) {
+          return;
+        }
+        forgetFormStatuses(caseId);
         setAnswers(result.state.answers);
         setAnswerSources(result.state.answer_sources);
         setManualFlags(normalizeManualQuestionFlags(result.state.manual_flags));
@@ -547,12 +565,11 @@ export function FormIngestionWorkspace({
           .then((preview) => setFillPreview(preview))
           .catch((error) => setMessage(error instanceof Error ? error.message : "Could not refresh form fill preview."));
         setMessage(
-          result.imported_count
-            ? `Filled in ${result.imported_count} ${result.imported_count === 1 ? "answer" : "answers"} from your other forms. Check them before saving.`
-            : null,
+          `Filled in ${result.imported_count} ${result.imported_count === 1 ? "answer" : "answers"} from your other forms. Check them before saving.`,
         );
       })
-      .catch((error) => setMessage(error instanceof Error ? error.message : "Could not sync answers from case data."));
+      .catch((error) => setMessage(error instanceof Error ? error.message : "Could not sync answers from case data."))
+      .finally(() => setIsSynced(true));
   }, [caseId, formKey, loadedCaseStateKey]);
 
   function refreshPreview(activeCaseId: string) {
@@ -566,6 +583,9 @@ export function FormIngestionWorkspace({
   function applyState(state: FormIngestionState) {
     setAnswers(state.answers);
     setIsDirty(false);
+    if (caseId) {
+      forgetFormStatuses(caseId);
+    }
     setAnswerSources(state.answer_sources);
     setManualFlags(normalizeManualQuestionFlags(state.manual_flags));
     setFlags(state.evaluation.flags);
@@ -623,7 +643,7 @@ export function FormIngestionWorkspace({
 
   // Unsaved edits on the current page are saved before moving to another page.
   function goToPage(pageId: string) {
-    if (pageId === selectedPage?.id) {
+    if (isPending || pageId === selectedPage?.id) {
       return;
     }
     if (selectedPage) {
@@ -660,11 +680,10 @@ export function FormIngestionWorkspace({
       return;
     }
     const pageAnswers = pageAnswersForSave(selectedPage);
-    startTransition(() => {
-      saveFormPage(caseId, formKey, selectedPage.id, pageAnswers, manualFlagsForPage(selectedPage, manualFlags))
+    startTransition(async () => {
+      await saveFormPage(caseId, formKey, selectedPage.id, pageAnswers, manualFlagsForPage(selectedPage, manualFlags))
         .then((state) => {
           applyState(state);
-          forgetFormStatuses(caseId);
           setAttemptedPageIds((current) => new Set(current).add(selectedPage.id));
           setMessage(`Saved "${selectedPage.title}".`);
           if (targetPageId) {
@@ -694,8 +713,8 @@ export function FormIngestionWorkspace({
       nextFlags[question.id] = true;
     }
     setManualFlags(nextFlags);
-    startTransition(() => {
-      saveFormPage(
+    startTransition(async () => {
+      await saveFormPage(
         caseId,
         formKey,
         selectedPage.id,
@@ -793,8 +812,14 @@ export function FormIngestionWorkspace({
       setMessage("Create or open a case first, then return to this form page.");
       return;
     }
-    startTransition(() => {
-      importFormFromCaseData(caseId, formKey)
+    startTransition(async () => {
+      // An import returns the stored answers, so anything typed since the last save has to be stored first.
+      const saved =
+        isDirty && selectedPage
+          ? saveFormPage(caseId, formKey, selectedPage.id, pageAnswersForSave(selectedPage), manualFlagsForPage(selectedPage, manualFlags))
+          : Promise.resolve();
+      await saved
+        .then(() => importFormFromCaseData(caseId, formKey))
         .then((result) => {
           applyState(result.state);
           setMessage(
@@ -810,8 +835,8 @@ export function FormIngestionWorkspace({
       setMessage("Create or open a case first, then return to this form page.");
       return;
     }
-    startTransition(() => {
-      generateFormPdf(caseId, formKey, { allow_incomplete: true })
+    startTransition(async () => {
+      await generateFormPdf(caseId, formKey, { allow_incomplete: true })
         .then((result) => {
           setGeneratedPdf(result);
           setMessage(`Generated draft ${questionnaire?.form_code ?? "form"} PDF at ${result.generated_pdf}.`);
@@ -859,7 +884,7 @@ export function FormIngestionWorkspace({
                 <button
                   type="button"
                   onClick={importFromCaseData}
-                  disabled={!caseId || isPending}
+                  disabled={!caseId || isBusy}
                   className="rounded-md px-3 py-2 text-left text-sm hover:bg-paper disabled:opacity-50"
                 >
                   <span className="block font-semibold text-ink">Refill from other forms</span>
@@ -870,7 +895,7 @@ export function FormIngestionWorkspace({
             <button
               type="button"
               onClick={generatePdf}
-              disabled={!caseId || isPending || !canGeneratePdf}
+              disabled={!caseId || isBusy || !canGeneratePdf}
               className={buttonClass("secondary", "md")}
             >
               {canGeneratePdf ? "Preview draft PDF" : "PDF template pending"}
@@ -888,6 +913,8 @@ export function FormIngestionWorkspace({
           fieldCount={generatedPdf.field_count}
           mappedCount={generatedPdf.mapped_question_count}
           ready={generatedPdf.ready_for_pdf_generation}
+          warnings={generatedPdf.warnings}
+          unprintedAnswers={generatedPdf.unmapped_answered_questions.map((question) => question.label)}
         />
       ) : null}
 
@@ -954,17 +981,18 @@ export function FormIngestionWorkspace({
 
               <ComeBackList items={manualReviewItems} onSelect={goToPage} />
 
-              <div className="divide-y divide-line border-y border-line">
+              <fieldset disabled={isBusy} className="min-w-0 divide-y divide-line border-y border-line">
                 {selectedPageItems.map((item) =>
                   item.type === "group" ? renderAddressGroup(item.group, item.questions) : renderQuestionCard(item.question),
                 )}
-              </div>
+              </fieldset>
 
               <PageFooterActions
                 onPrevious={pageIndex > 0 ? () => goToPage(questionnaire.pages[pageIndex - 1].id) : undefined}
                 onSave={() => saveCurrentPage(false)}
                 onSaveAndNext={() => saveCurrentPage(true)}
                 isPending={isPending}
+                disabled={isBusy}
                 isDirty={isDirty}
                 hasNext={hasNextPage}
                 nothingEntered={fillPreview?.field_count === 0}

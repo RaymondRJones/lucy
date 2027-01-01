@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from sqlmodel import Session, select
 
-from app.content.admission_classes import normalize_class_of_admission
+from app.content.admission_classes import UNSPECIFIC_STATUS_ANSWERS, normalize_class_of_admission
 from app.content.i485_questionnaire import I485_QUESTIONNAIRE, I485_QUESTIONNAIRE_VERSION, all_i485_questions
 from app.core.config import settings
 from app.models.entities import IntakeResponse, OCRStatus, UploadedDocument, utcnow
-from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
-from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, upsert_intake_step
+from app.services.case_facts import enrich_case_fact_aliases, proposals_for_blank_answers, value_is_answered
+from app.services.intake import (
+    apply_case_projection,
+    check_case_values,
+    country_name,
+    get_merged_case_intake,
+    save_form_projection,
+    timestamp_sort_key,
+)
+from app.services.pdf_fields import is_us_country
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
 
 I485_STEP_PREFIX = "i485_ingestion:"
@@ -106,6 +113,15 @@ I485_EXTRACTED_FIELD_TO_QUESTION_ID = {
 
 LOW_CONFIDENCE_THRESHOLD = 0.85
 
+MAILING_ADDRESS_FACTS = {
+    "in_care_of": "beneficiary_mailing_in_care_of",
+    "line1": "beneficiary_mailing_address_line1",
+    "line2": "beneficiary_mailing_address_line2",
+    "city": "beneficiary_mailing_city",
+    "state": "beneficiary_mailing_state",
+    "zip": "beneficiary_mailing_zip",
+}
+
 
 def i485_step_key(page_id: str) -> str:
     """Returns the intake step key for an I-485 page."""
@@ -123,16 +139,10 @@ def get_i485_steps(session: Session, case_id: UUID) -> list[IntakeResponse]:
     )
 
 
-def _datetime_sort_key(value: datetime) -> float:
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.timestamp()
-
-
 def merge_i485_answers(steps: list[IntakeResponse]) -> dict[str, Any]:
     """Returns answers from saved pages, with later saves winning."""
     answers: dict[str, Any] = {}
-    for step in sorted(steps, key=lambda item: _datetime_sort_key(item.updated_at)):
+    for step in sorted(steps, key=lambda item: timestamp_sort_key(item.updated_at)):
         payload_answers = step.payload.get("answers", {})
         if isinstance(payload_answers, dict):
             answers.update(
@@ -147,13 +157,15 @@ def merge_i485_answers(steps: list[IntakeResponse]) -> dict[str, Any]:
 def _normalize_i485_answer(question_id: str, value: Any) -> Any:
     if question_id == "beneficiary_class_of_admission":
         return normalize_class_of_admission(value)
+    if question_id in QUESTION_BY_ID and QUESTION_BY_ID[question_id]["answer_type"] == "country":
+        return country_name(value)
     return value
 
 
 def merge_i485_answer_sources(steps: list[IntakeResponse]) -> dict[str, Any]:
     """Returns where each answer came from, with later saves winning."""
     answer_sources: dict[str, Any] = {}
-    for step in sorted(steps, key=lambda item: _datetime_sort_key(item.updated_at)):
+    for step in sorted(steps, key=lambda item: timestamp_sort_key(item.updated_at)):
         payload_sources = step.payload.get("answer_sources", {})
         if isinstance(payload_sources, dict):
             answer_sources.update(payload_sources)
@@ -163,7 +175,7 @@ def merge_i485_answer_sources(steps: list[IntakeResponse]) -> dict[str, Any]:
 def merge_i485_manual_flags(steps: list[IntakeResponse]) -> dict[str, Any]:
     """Returns the manual review flags from saved pages."""
     manual_flags: dict[str, Any] = {}
-    for step in sorted(steps, key=lambda item: _datetime_sort_key(item.updated_at)):
+    for step in sorted(steps, key=lambda item: timestamp_sort_key(item.updated_at)):
         payload_flags = step.payload.get("manual_flags", {})
         if isinstance(payload_flags, dict):
             manual_flags.update({question_id: value for question_id, value in payload_flags.items() if value})
@@ -184,6 +196,7 @@ def save_i485_page_answers(
         raise ValueError("Unknown I-485 questionnaire page")
     answers = {question_id: _normalize_i485_answer(question_id, value) for question_id, value in answers.items()}
     check_case_values(build_i485_intake_projection(answers))
+    previous = build_i485_intake_projection(get_i485_state(session, case_id)["answers"])
 
     step_key = i485_step_key(page_id)
     step = session.exec(
@@ -200,7 +213,7 @@ def save_i485_page_answers(
                 "updated_at": utcnow().isoformat(),
             }
             for question_id, value in answers.items()
-            if value not in (None, "", [], {})
+            if value_is_answered(value)
         },
     }
     page_question_ids = {question["id"] for question in page_by_id[page_id]["questions"]}
@@ -224,7 +237,7 @@ def save_i485_page_answers(
 
     state = get_i485_state(session, case_id)
     projection = build_i485_intake_projection(state["answers"])
-    upsert_intake_step(session, case_id, I485_PROJECTION_STEP, projection)
+    save_form_projection(session, case_id, I485_PROJECTION_STEP, projection, previous)
     apply_case_projection(session, case_id, get_merged_case_intake(session, case_id))
     return get_i485_state(session, case_id)
 
@@ -240,8 +253,14 @@ def build_i485_intake_projection(answers: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(db_path, str) or not db_path.startswith("intake."):
             continue
         field_name = db_path.removeprefix("intake.")
-        if value not in (None, "", [], {}):
+        if value_is_answered(value):
             projection[field_name] = _normalize_i485_answer(question_id, value)
+
+    mailing_address = answers.get("beneficiary_mailing_address")
+    if answers.get("beneficiary_mailing_same_as_physical") is False and isinstance(mailing_address, dict):
+        for key, target in MAILING_ADDRESS_FACTS.items():
+            if value_is_answered(mailing_address.get(key)):
+                projection[target] = mailing_address[key]
 
     if projection.get("i485_family_category") == "spouse_us_citizen":
         projection["beneficiary_location"] = projection.get("beneficiary_location") or "usa"
@@ -250,11 +269,6 @@ def build_i485_intake_projection(answers: dict[str, Any]) -> dict[str, Any]:
     if answers.get("beneficiary_last_arrival_type") == "without_admission":
         projection["beneficiary_entered_us_legally"] = False
         projection["unlawful_entry"] = True
-    marriage_count = answers.get("beneficiary_marriage_count")
-    if marriage_count == 1 and answers.get("beneficiary_current_marital_status") == "married":
-        projection["first_marriage_for_both"] = True
-    elif marriage_count not in (None, "", [], {}) and marriage_count != 1:
-        projection["first_marriage_for_both"] = False
     _project_spouses(answers, projection)
     return enrich_case_fact_aliases(projection)
 
@@ -284,26 +298,11 @@ def _project_spouses(answers: dict[str, Any], projection: dict[str, Any]) -> Non
             projection[f"beneficiary_spouse2_{target}"] = value
 
 
-US_COUNTRY_NAMES = {
-    "united states",
-    "united states of america",
-    "usa",
-    "us",
-    "u s",
-    "u s a",
-    "america",
-}
-
-
-def _normalized_country(value: Any) -> str:
-    return " ".join(str(value or "").lower().replace(".", " ").replace(",", " ").split())
-
-
 def _is_non_us_address(value: Any) -> bool:
     if not isinstance(value, dict):
         return False
-    country = _normalized_country(value.get("country"))
-    return bool(country and country not in US_COUNTRY_NAMES)
+    country = value.get("country")
+    return value_is_answered(country) and not is_us_country(country)
 
 
 def _count_above(value: Any, minimum: int) -> bool:
@@ -315,6 +314,9 @@ def _count_above(value: Any, minimum: int) -> bool:
 
 def _conditional_required_question_ids(answers: dict[str, Any]) -> set[str]:
     required_ids: set[str] = set()
+    # Part 1, Item 12 is only for an applicant who was issued a Form I-94.
+    if answers.get("beneficiary_last_arrival_type") != "without_admission":
+        required_ids |= {"beneficiary_class_of_admission", "beneficiary_i94_number"}
     if answers.get("beneficiary_mailing_same_as_physical") is False:
         required_ids.add("beneficiary_mailing_address")
     if answers.get("beneficiary_has_ssn") is True:
@@ -452,11 +454,8 @@ def build_i485_answer_proposals_from_upload(upload: UploadedDocument) -> list[di
         if proposal:
             proposals.append(proposal)
 
-    if fields.get("beneficiary_entered_us_legally") is True:
-        proposal = _proposal("beneficiary_last_arrival_type", "admitted", "beneficiary_entered_us_legally", upload, confidence)
-        if proposal:
-            proposals.append(proposal)
-    elif fields.get("beneficiary_entered_us_legally") is False:
+    # A legal entry can be an admission or a parole, so only an unlawful one answers how the applicant arrived.
+    if fields.get("beneficiary_entered_us_legally") is False:
         proposal = _proposal(
             "beneficiary_last_arrival_type",
             "without_admission",
@@ -464,6 +463,22 @@ def build_i485_answer_proposals_from_upload(upload: UploadedDocument) -> list[di
             upload,
             confidence,
         )
+        if proposal:
+            proposals.append(proposal)
+
+    if value_is_answered(fields.get("petitioner_current_address_line1")):
+        address = {
+            key: fields[f"petitioner_current_{suffix}"]
+            for key, suffix in (
+                ("line1", "address_line1"),
+                ("line2", "address_line2"),
+                ("city", "city"),
+                ("state", "state"),
+                ("zip", "zip"),
+            )
+            if value_is_answered(fields.get(f"petitioner_current_{suffix}"))
+        }
+        proposal = _proposal("petitioner_current_address", address, "petitioner_current_address_line1", upload, confidence)
         if proposal:
             proposals.append(proposal)
 
@@ -505,6 +520,17 @@ def build_i485_answer_proposals_from_case_data(merged: dict[str, Any]) -> list[d
     """Returns answers the I-485 can prefill from case facts."""
     merged = enrich_case_fact_aliases(merged)
     proposals: list[dict[str, Any]] = []
+
+    if merged.get("beneficiary_current_immigration_status") in UNSPECIFIC_STATUS_ANSWERS:
+        merged.pop("beneficiary_current_immigration_status")
+
+    if merged.get("beneficiary_mailing_same_as_physical") is False:
+        mailing_address = {
+            key: merged[source] for key, source in MAILING_ADDRESS_FACTS.items() if value_is_answered(merged.get(source))
+        }
+        proposal = _case_data_proposal("beneficiary_mailing_address", mailing_address, "beneficiary_mailing_address_line1")
+        if proposal:
+            proposals.append(proposal)
 
     for question in all_i485_questions():
         db_path = question.get("db_path")
@@ -597,16 +623,13 @@ def _store_i485_imported_answers(
 ) -> tuple[dict[str, Any], set[str], set[str]]:
     state = get_i485_state(session, case_id)
     answers = dict(state["answers"])
+    applicable = proposals if overwrite else proposals_for_blank_answers(proposals, answers)
     imported_question_ids: set[str] = set()
-    skipped_question_ids: set[str] = set()
 
     page_answers: dict[str, dict[str, Any]] = {}
     page_sources: dict[str, dict[str, Any]] = {}
-    for proposal in proposals:
+    for proposal in applicable:
         question_id = proposal["question_id"]
-        if not overwrite and value_is_answered(answers.get(question_id)):
-            skipped_question_ids.add(question_id)
-            continue
         answers[question_id] = proposal["value"]
         imported_question_ids.add(question_id)
         source = source_for_proposal(proposal)
@@ -646,9 +669,11 @@ def _store_i485_imported_answers(
 
     refreshed_state = get_i485_state(session, case_id)
     projection = build_i485_intake_projection(refreshed_state["answers"])
-    upsert_intake_step(session, case_id, I485_PROJECTION_STEP, projection)
+    previous = build_i485_intake_projection(state["answers"])
+    save_form_projection(session, case_id, I485_PROJECTION_STEP, projection, previous, imported=not overwrite)
     apply_case_projection(session, case_id, get_merged_case_intake(session, case_id))
 
+    skipped_question_ids = {proposal["question_id"] for proposal in proposals} - imported_question_ids
     return get_i485_state(session, case_id), imported_question_ids, skipped_question_ids
 
 

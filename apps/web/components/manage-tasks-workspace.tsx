@@ -6,13 +6,14 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { AppShell } from "@/components/app-shell";
 import { CaseSelector } from "@/components/case-selector";
 import { Badge, Card, Notice, PageHeader, ProgressBar, SectionHeader, StatusMessage, buttonClass } from "@/components/ui";
-import { getChecklist, getUscisRequirements, listCases, listUploads, updateChecklistItem } from "@/lib/api";
+import { getChecklist, getG1450PaymentOptions, getUscisRequirements, listCases, listUploads, updateChecklistItem } from "@/lib/api";
 import { getSatisfiedChecklistCodes, isEvidenceItem } from "@/lib/evidence";
-import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
+import { CASE_NOT_FOUND_MESSAGE, getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import type {
   CaseSummary,
   ChecklistItem,
   ChecklistWorkflowStatus,
+  G1450PaymentOptions,
   UscisRequirementsPayload,
 } from "@/lib/types";
 
@@ -48,6 +49,7 @@ export function ManageTasksWorkspace() {
   const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
   const [attachedCodes, setAttachedCodes] = useState<Set<string>>(new Set());
   const [requirements, setRequirements] = useState<UscisRequirementsPayload | null>(null);
+  const [fees, setFees] = useState<G1450PaymentOptions | null>(null);
   const [selectedForm, setSelectedForm] = useState("form_i485");
   const [message, setMessage] = useState<string | null>("Loading tasks.");
   const [isPending, startTransition] = useTransition();
@@ -61,30 +63,33 @@ export function ManageTasksWorkspace() {
         const explicitCaseId = searchParams.get("caseId");
         const savedCaseId = explicitCaseId || getSavedCaseId();
         const [cases, loadedRequirements] = await Promise.all([listCases(), getUscisRequirements()]);
-        const activeCase = cases.find((entry) => entry.id === savedCaseId) || cases[0] || null;
+        const activeCase = cases.find((entry) => entry.id === savedCaseId) ?? null;
 
         if (cancelled) {
           return;
         }
 
         setCaseSummary(activeCase);
-        setRequirements(loadedRequirements);
 
         if (!activeCase) {
-          setMessage(null);
+          setMessage(savedCaseId ? CASE_NOT_FOUND_MESSAGE : null);
           return;
         }
 
+        setRequirements(loadedRequirements);
+
         rememberCaseId(activeCase.id);
-        const [loadedChecklist, loadedUploads] = await Promise.all([
+        const [loadedChecklist, loadedUploads, loadedFees] = await Promise.all([
           getChecklist(activeCase.id).catch(() => null),
           listUploads(activeCase.id).catch(() => []),
+          getG1450PaymentOptions(activeCase.id).catch(() => null),
         ]);
         setAttachedCodes(new Set(loadedUploads.flatMap(getSatisfiedChecklistCodes)));
         if (cancelled) {
           return;
         }
         setChecklist(loadedChecklist?.items ?? []);
+        setFees(loadedFees);
         setMessage(null);
       } catch (error) {
         if (!cancelled) {
@@ -114,7 +119,7 @@ export function ManageTasksWorkspace() {
             item: checklistByCode[entry.checklist_code],
           }))
           .filter((entry) => entry.item?.applicability !== "not_applicable");
-        const requiredTasks = tasks.filter((task) => task.necessity === "required" || task.item?.applicability === "required");
+        const requiredTasks = tasks.filter((task) => (task.item?.applicability ?? task.necessity) === "required");
         const doneRequired = requiredTasks.filter((task) => isDone(task.item)).length;
         return {
           ...form,
@@ -140,8 +145,8 @@ export function ManageTasksWorkspace() {
       current.map((entry) => (entry.id === item.id ? { ...entry, completion_status: nextStatus } : entry)),
     );
 
-    startTransition(() => {
-      updateChecklistItem(item.id, nextStatus)
+    startTransition(async () => {
+      await updateChecklistItem(item.id, nextStatus)
         .then(() => getChecklist(caseSummary.id))
         .then((payload) => {
           setChecklist(payload.items);
@@ -159,6 +164,33 @@ export function ManageTasksWorkspace() {
   const totalRequired = requiredItems.length;
   const totalDone = requiredItems.filter((item) => isDone(item)).length;
   const tickedWithoutFile = checklist.filter((item) => isDone(item) && isEvidenceItem(item) && !attachedCodes.has(item.code)).length;
+
+  const payableFees = fees?.options.filter((option) => option.is_payable) ?? [];
+  const packetForms = (requirements?.forms ?? []).filter(
+    (form) => form.accepted_edition && (checklistByCode[form.code]?.applicability ?? "not_applicable") !== "not_applicable",
+  );
+  const reviewItems = [
+    {
+      item: checklistByCode.review_current_fees,
+      canConfirm: Boolean(fees),
+      emptyText: fees ? "No payable forms are in this packet." : "Could not load the fees. Reload the page to try again.",
+      facts: payableFees.map((option) => ({
+        key: option.checklist_code,
+        text: `${option.form_code}: $${option.paper_fee}, checked ${option.verified_on}`,
+        url: option.source_url,
+      })),
+    },
+    {
+      item: checklistByCode.review_form_editions,
+      canConfirm: true,
+      emptyText: "No forms are in this packet.",
+      facts: packetForms.map((form) => ({
+        key: form.code,
+        text: `${form.label}: edition ${form.accepted_edition}, checked ${form.verified_on}`,
+        url: form.official_url,
+      })),
+    },
+  ].filter((entry) => entry.item && entry.item.applicability !== "not_applicable");
 
   return (
     <AppShell step="checklist" caseId={caseSummary?.id} caseName={caseSummary?.case_name} readinessLabel={caseSummary?.readiness_label}>
@@ -328,6 +360,46 @@ export function ManageTasksWorkspace() {
             </Card>
           ) : null}
         </div>
+      ) : null}
+
+      {reviewItems.length ? (
+        <Card aria-labelledby="confirm-heading">
+          <SectionHeader
+            id="confirm-heading"
+            title="Confirm before you mail"
+            description="Fees and form editions change. Open each USCIS link, compare it with what Lucy uses, then tick the box."
+          />
+          <ul className="mt-5 divide-y divide-line overflow-hidden rounded-lg border border-line">
+            {reviewItems.map(({ item, canConfirm, emptyText, facts }) => (
+              <li key={item.code} className="px-4 py-3.5">
+                <label className="flex cursor-pointer items-start gap-3 font-semibold text-ink">
+                  <input
+                    type="checkbox"
+                    checked={isDone(item)}
+                    disabled={isPending || (!canConfirm && !isDone(item))}
+                    onChange={() => toggleTask(item)}
+                    className="mt-0.5 h-5 w-5 rounded border-line-strong"
+                  />
+                  {item.label}
+                </label>
+                {facts.length ? (
+                  <ul className="ml-8 mt-2 grid gap-1 text-sm text-muted">
+                    {facts.map((fact) => (
+                      <li key={fact.key}>
+                        {fact.text}{" "}
+                        <a href={fact.url} target="_blank" rel="noreferrer" className="font-semibold text-pine underline-offset-4 hover:underline">
+                          USCIS page
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="ml-8 mt-2 text-sm text-muted">{emptyText}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Card>
       ) : null}
 
       {caseSummary && checklist.length ? (
