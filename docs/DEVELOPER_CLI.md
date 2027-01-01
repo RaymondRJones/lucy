@@ -329,6 +329,16 @@ These rows are intentionally centralized so filing amounts are not duplicated ar
 - `I-131`: `$630.00`, paper-filed advance parole document for individuals inside the United States with pending Form I-485.
 - `I-130A`, `I-864`, `I-693`, and `G-1145`: tracked as `$0.00`, so packet mode reports them as skipped rather than generating payment forms.
 
+## Clean The Database File
+
+```bash
+node scripts/python.mjs -m app.cli.clean_database
+```
+
+Runs SQLite `VACUUM` on the configured database, which erases records deleted before Lucy turned on `secure_delete`.
+Newer deletions are erased right away and do not need it. Saved cases are kept. Stop the API first. The command needs free
+disk space of up to twice the database size, and it exits with `1` if the database is missing, in use, or cannot be rewritten.
+
 ## USCIS update check
 
 ```bash
