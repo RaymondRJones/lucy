@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Callable
 from uuid import UUID
@@ -24,8 +24,7 @@ BuildIssue = Callable[[UUID, str, str, str, str, str | None], QAIssue]
 class QARuleDependencies:
     build_issue: BuildIssue
     item_is_satisfied: Callable[[CaseChecklistItem, dict[str, list[UploadedDocument]], dict[str, Any]], bool]
-    names_match: Callable[[str | None, str | None], bool]
-    source_backed_consistency_issues: Callable[[UUID, list[UploadedDocument]], tuple[list[QAIssue], dict[str, UploadedDocument]]]
+    source_backed_consistency_issues: Callable[[UUID, list[UploadedDocument]], list[QAIssue]]
     address_history_issues: Callable[[UUID, list[UploadedDocument]], list[QAIssue]]
     intake_to_document_issues: Callable[[UUID, dict[str, Any], list[UploadedDocument]], list[QAIssue]]
     intake_address_history_issues: Callable[[UUID, dict[str, Any], list[UploadedDocument]], list[QAIssue]]
@@ -44,10 +43,7 @@ class QARuleContext:
     upload_map: dict[str, list[UploadedDocument]]
     facts: dict[str, Any]
     merged: dict[str, Any]
-    expected_petitioner_name: str
-    expected_beneficiary_name: str
     dependencies: QARuleDependencies
-    verification_sources: dict[str, UploadedDocument] = field(default_factory=dict)
 
 
 class ChecklistReferenceSyncRule:
@@ -147,12 +143,10 @@ class SourceBackedDocumentConsistencyRule:
     rule_id = "qa:source_backed_document_consistency"
 
     def evaluate(self, context: QARuleContext) -> RuleResult[list[QAIssue]]:
-        issues, sources = context.dependencies.source_backed_consistency_issues(
-            context.case_id,
-            context.representative_uploads,
+        return RuleResult(
+            self.rule_id,
+            context.dependencies.source_backed_consistency_issues(context.case_id, context.representative_uploads),
         )
-        context.verification_sources.update(sources)
-        return RuleResult(self.rule_id, issues)
 
 
 class AddressHistoryUploadRule:
@@ -235,6 +229,16 @@ class PerUploadQualityRule:
             issues.extend(self._issues_for_upload(context, upload))
         return RuleResult(self.rule_id, issues)
 
+    def _may_be_printed(self, context: QARuleContext, upload: UploadedDocument) -> bool:
+        """Returns False for an uploaded form the packet leaves out."""
+        code = upload.checklist_item_code
+        if code not in FORM_KEY_BY_CHECKLIST_CODE:
+            return True
+        if any(item.code == code and item.applicability == "not_applicable" for item in context.items):
+            return False
+        chosen = context.facts["form_sources"].uploads.get(code)
+        return chosen is not None and chosen.id == upload.id
+
     def _issues_for_upload(self, context: QARuleContext, upload: UploadedDocument) -> list[QAIssue]:
         issues: list[QAIssue] = []
         extracted = upload.extracted_fields or {}
@@ -250,36 +254,9 @@ class PerUploadQualityRule:
                 )
             )
 
-        petitioner_name = extracted.get("petitioner_name")
-        beneficiary_name = extracted.get("beneficiary_name")
-        if "petitioner_name" not in context.verification_sources and not context.dependencies.names_match(
-            context.expected_petitioner_name,
-            petitioner_name,
-        ):
-            issues.append(
-                context.dependencies.build_issue(
-                    context.case_id,
-                    "important",
-                    f"petitioner_name_mismatch_{upload.id}",
-                    "Petitioner name mismatch detected",
-                    "The uploaded document metadata does not match the petitioner's intake name. Double-check spelling and consistency across forms.",
-                    upload.checklist_item_code,
-                )
-            )
-        if "beneficiary_name" not in context.verification_sources and not context.dependencies.names_match(
-            context.expected_beneficiary_name,
-            beneficiary_name,
-        ):
-            issues.append(
-                context.dependencies.build_issue(
-                    context.case_id,
-                    "important",
-                    f"beneficiary_name_mismatch_{upload.id}",
-                    "Beneficiary name mismatch detected",
-                    "The uploaded document metadata does not match the beneficiary's intake name. Double-check spelling and consistency across forms.",
-                    upload.checklist_item_code,
-                )
-            )
+        if not self._may_be_printed(context, upload):
+            return issues
+
         if upload.document_type and upload.document_type.startswith("form_") and extracted.get("signed") is False:
             issues.append(
                 context.dependencies.build_issue(

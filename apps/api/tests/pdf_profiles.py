@@ -99,9 +99,6 @@ class Profile:
     def __getitem__(self, key: str) -> Any:
         return self.answers[key]
 
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.answers.get(key, default)
-
 
 def _date_between(rng: random.Random, start: date, end: date) -> str:
     return (start + timedelta(days=rng.randrange((end - start).days))).isoformat()
@@ -255,7 +252,7 @@ def build_profile(seed: int) -> Profile:
             "parent1_last_name": f"{beneficiary_last}a",
             "parent1_first_name": "Lucia",
             "parent1_middle_name": "Pilar" if seed % 2 else "",
-            "parent1_name_at_birth": f"Lucia {beneficiary_last}a",
+            "parent1_name_at_birth": f"{beneficiary_last}a, Lucia",
             "parent1_date_of_birth": _date_between(rng, date(1945, 1, 1), date(1960, 1, 1)),
             "parent1_sex": "female",
             "parent1_city_of_birth": parent_city,
@@ -265,7 +262,7 @@ def build_profile(seed: int) -> Profile:
             "parent2_last_name": f"{beneficiary_last}o",
             "parent2_first_name": "Tomas",
             "parent2_middle_name": "Ivan" if seed % 3 else "",
-            "parent2_name_at_birth": f"Tomas {beneficiary_last}o",
+            "parent2_name_at_birth": f"{beneficiary_last}o, Tomas",
             "parent2_date_of_birth": _date_between(rng, date(1940, 1, 1), date(1944, 12, 1)),
             "parent2_sex": "male",
             "parent2_city_of_birth": province,
@@ -384,7 +381,7 @@ def build_profile(seed: int) -> Profile:
             "i864_household_members_combining_income_count": 0,
             "employment_status": "employed",
             "i864_household_income": annual_income,
-            "i864_filed_recent_tax_return": True,
+            "i864_filed_three_recent_tax_returns": True,
             "i864_tax_year_1": 2025,
             "i864_tax_income_1": annual_income - 1000,
             "i864_tax_year_2": 2024,
@@ -398,10 +395,6 @@ def build_profile(seed: int) -> Profile:
             "g1145_last_name": beneficiary_last,
             "g1145_first_name": beneficiary_first,
             "g1145_middle_name": beneficiary_middle,
-        }
-    )
-    answers.update(
-        {
             "petitioner_a_number": "",
             "petitioner_uscis_online_account_number": _digits(rng, 12),
             "petitioner_other_last_name": f"{petitioner_last}-Hale",
@@ -513,7 +506,7 @@ def card_payment_payload(profile: Profile) -> dict[str, Any]:
         "credit_card_type": card_type,
         "credit_card_number": card_number,
         "expiration_month": str(profile.seed % 12 + 1),
-        "expiration_year": str(2029 + profile.seed),
+        "expiration_year": str(2090 + profile.seed),
         "security_code": str(100 + profile.seed),
         "billing_address": {
             "street_1": profile["petitioner_current_address_line1"],

@@ -26,6 +26,8 @@ def test_seed_placeholder_pdf_labels_section_category_and_placeholder(tmp_path):
 
 
 def test_packet_section_for_checklist_code_uses_packet_outline_groupings():
+    assert packet_section_for_checklist_code("petitioner_citizenship_proof") == "I-130 section"
+    assert packet_section_for_checklist_code("marriage_certificate") == "I-130 / I-485 sections"
     assert packet_section_for_checklist_code("form_i485") == "I-485 section"
     assert packet_section_for_checklist_code("sponsor_tax_return") == "I-864 section"
     assert packet_section_for_checklist_code("medical_exam_i693") == "I-693 medical section"

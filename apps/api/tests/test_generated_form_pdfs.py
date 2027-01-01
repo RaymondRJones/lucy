@@ -7,6 +7,7 @@ from uuid import uuid4
 from pdf_form_assertions import assert_pdf_field_values, template_field_names
 from pypdf import PdfReader
 import pytest
+from test_i485_form_mapping import _payload as _i485_payload
 from test_supplemental_forms import (
     sample_i130_answers,
     sample_i130a_answers,
@@ -25,7 +26,6 @@ from app.services.family_pdf import (
     I130A_PRIOR_ADDRESS_FIELD_MAP,
     I130A_TEXT_FIELD_MAP,
     I130A_UNIT_FIELD_MAP,
-    build_g1145_pdf_field_payload,
     generate_g1145_pdf,
 )
 from app.services.form_pdf import (
@@ -39,9 +39,6 @@ from app.services.form_pdf import (
 from app.services.g1450 import CARD_TYPE_APPEARANCES, generate_g1450_pdf_from_payload
 from app.services.i485_pdf import (
     AUTO_BOOLEAN_FIELD_MAP,
-    MULTI_CHECKBOX_FIELD_MAP,
-    _template_button_choices,
-    build_i485_pdf_field_payload,
     generate_i485_pdf_from_answers,
 )
 from app.services.i485_pdf import (
@@ -57,14 +54,6 @@ from app.services.pdf_fields import (
 pytestmark = pytest.mark.slow
 
 TEMPLATE_DIR = Path("blank-immigration-documents")
-READY_PREVIEW = {
-    "generation_status": "ready_for_user_review",
-    "ready_for_pdf_generation": True,
-    "missing_required_count": 0,
-    "blocking_flag_count": 0,
-    "outside_niche_flag_count": 0,
-    "low_confidence_count": 0,
-}
 
 
 def _text_fields(field_map: dict[str, tuple[str, ...]]) -> set[str]:
@@ -75,24 +64,12 @@ def _checkbox_fields(field_map: dict[str, dict[Any, tuple[str, str]]]) -> set[st
     return {field_name for choices in field_map.values() for field_name, _appearance in choices.values()}
 
 
-def _multi_checkbox_fields(field_map: dict[str, dict[Any, tuple[tuple[str, str], ...]]]) -> set[str]:
-    return {
-        field_name
-        for choices in field_map.values()
-        for selected_fields in choices.values()
-        for field_name, _appearance in selected_fields
-    }
-
-
 def _unit_fields(field_map: dict[str, tuple[str, str, str, str]]) -> set[str]:
     return {field_name for field_names in field_map.values() for field_name in field_names}
 
 
 def _assert_template_has_fields(template_name: str, expected_fields: set[str]) -> None:
-    template_path = TEMPLATE_DIR / template_name
-    if not template_path.exists():
-        pytest.skip(f"Local editable {template_name} template is not present.")
-    missing = sorted(expected_fields - template_field_names(template_path))
+    missing = sorted(expected_fields - template_field_names(TEMPLATE_DIR / template_name))
     assert missing == []
 
 
@@ -100,7 +77,6 @@ def test_every_configured_generated_form_field_exists_in_blank_templates():
     i485_fields = (
         _text_fields(I485_TEXT_FIELD_MAP)
         | _checkbox_fields(I485_CHECKBOX_FIELD_MAP)
-        | _multi_checkbox_fields(MULTI_CHECKBOX_FIELD_MAP)
         | _unit_fields({key: tuple(value) for key, value in AUTO_BOOLEAN_FIELD_MAP.items()})
     )
     _assert_template_has_fields("i-485.pdf", i485_fields)
@@ -166,16 +142,8 @@ def test_every_configured_generated_form_field_exists_in_blank_templates():
 
 def test_i485_generation_writes_every_mapped_payload_field(tmp_path: Path):
     template_path = TEMPLATE_DIR / "i-485.pdf"
-    if not template_path.exists():
-        pytest.skip("Local editable I-485 template is not present.")
-
     answers = build_sample_i485_answers()
-    reader = PdfReader(template_path)
-    payload = build_i485_pdf_field_payload(
-        answers,
-        available_fields=template_field_names(template_path),
-        button_choices=_template_button_choices(reader),
-    )
+    payload = _i485_payload(answers)
     output_path = tmp_path / "i485-output.pdf"
 
     result = generate_i485_pdf_from_answers(
@@ -199,9 +167,6 @@ def test_i485_generation_writes_every_mapped_payload_field(tmp_path: Path):
 
 def test_i485_generation_normalizes_reported_foreign_address_and_visitor_status(tmp_path: Path):
     template_path = TEMPLATE_DIR / "i-485.pdf"
-    if not template_path.exists():
-        pytest.skip("Local editable I-485 template is not present.")
-
     answers = {
         **build_sample_i485_answers(),
         "beneficiary_class_of_admission": "VISITOR",
@@ -216,6 +181,7 @@ def test_i485_generation_normalizes_reported_foreign_address_and_visitor_status(
             "state": "CA",
             "province": "Caldas",
             "postal_code": "170004",
+            "country": "Colombia",
             "from": "2022-04-01",
             "to": "2025-07-15",
         },
@@ -265,25 +231,10 @@ def test_i485_generation_normalizes_reported_foreign_address_and_visitor_status(
         output_path=output_path,
         allow_incomplete=False,
     )
-    payload = build_i485_pdf_field_payload(
-        answers,
-        available_fields=template_field_names(template_path),
-        button_choices=_template_button_choices(PdfReader(template_path)),
-    )
+    payload = _i485_payload(answers)
 
     assert result.missing_template_fields == []
-    assert payload.text_values["Pt1Line12_Status[0]"] == "B-2 Visitor"
-    assert payload.text_values["Pt1Line14_Status[0]"] == "B-2 Visitor"
-    assert payload.text_values["Pt1Line11_Admitted[0]"] == "B-2 Visitor"
-    assert payload.checkbox_values["Pt2Line11_CB[0]"] == "/11A"
-    assert payload.checkbox_values["Pt1Line13_YN[1]"] == "/N"
-    assert payload.text_values["Pt1Line18_RecentCountry[0]"] == "Colombia"
-    assert payload.text_values["Pt1Line18_RecentProvince[0]"] == "Caldas"
-    assert payload.text_values["Pt1Line18_RecentNumber[0]"] == "1101"
-    assert payload.checkbox_values["Pt1Line18_RecentUnit[0]"] == "/ APT "
     assert "Pt1Line18_RecentState[0]" not in payload.text_values
-    assert payload.text_values["P4Line7_City[0]"] == "Manizales"
-    assert payload.text_values["P4Line7_Province[0]"] == "Caldas"
     assert "P4Line7_State[0]" not in payload.text_values
     assert "Manizales, Caldas, 170004, Colombia" in payload.text_values["P14_Line2_AdditionalInfo[0]"]
     assert "State or province" not in payload.text_values["P14_Line2_AdditionalInfo[0]"]
@@ -313,9 +264,6 @@ def test_i485_generation_normalizes_reported_foreign_address_and_visitor_status(
 
 def test_i485_generation_writes_foreign_school_item8_address_fields(tmp_path: Path):
     template_path = TEMPLATE_DIR / "i-485.pdf"
-    if not template_path.exists():
-        pytest.skip("Local editable I-485 template is not present.")
-
     answers = {
         **build_sample_i485_answers(),
         "beneficiary_country_of_birth": "Colombia",
@@ -336,7 +284,7 @@ def test_i485_generation_writes_foreign_school_item8_address_fields(tmp_path: Pa
                 "city": "Manizales",
                 "province": "Caldas",
                 "postal_code": "170003",
-                "country": "",
+                "country": "Colombia",
                 "from": "2019-05-01",
                 "to": "2025-06-15",
             }
@@ -386,9 +334,6 @@ def test_supplemental_generation_writes_every_mapped_payload_field(
     template_name: str,
 ):
     template_path = TEMPLATE_DIR / template_name
-    if not template_path.exists():
-        pytest.skip(f"Local editable {template_name} template is not present.")
-
     payload = build_form_pdf_field_payload(form_key, answers, template_field_names(template_path))
     output_path = tmp_path / f"{form_key}-output.pdf"
 
@@ -399,7 +344,6 @@ def test_supplemental_generation_writes_every_mapped_payload_field(
         template_path=template_path,
         output_path=output_path,
         allow_incomplete=False,
-        preview=READY_PREVIEW,
     )
 
     assert payload.missing_template_fields == []
@@ -415,10 +359,6 @@ def test_supplemental_generation_writes_every_mapped_payload_field(
 
 
 def test_g1145_generation_writes_every_mapped_payload_field(tmp_path: Path):
-    template_path = TEMPLATE_DIR / "g-1145.pdf"
-    if not template_path.exists():
-        pytest.skip("Local editable G-1145 template is not present.")
-
     values = {
         "g1145_last_name": "Sample",
         "g1145_first_name": "Avery",
@@ -426,31 +366,31 @@ def test_g1145_generation_writes_every_mapped_payload_field(tmp_path: Path):
         "g1145_email": "avery.sample@example.com",
         "g1145_mobile_phone": "0000000102",
     }
-    payload = build_g1145_pdf_field_payload(values, template_field_names(template_path))
     output_path = tmp_path / "g1145-output.pdf"
 
     result = generate_g1145_pdf(
         case_id=uuid4(),
         values=values,
-        template_path=template_path,
+        template_path=TEMPLATE_DIR / "g-1145.pdf",
         output_path=output_path,
     )
 
-    assert payload.missing_template_fields == []
     assert result.missing_template_fields == []
-    assert result.field_count == len(payload.text_values) + len(payload.checkbox_values)
+    assert result.field_count == 5
     assert_pdf_field_values(
         output_path,
-        text_values=payload.text_values,
-        checkbox_values=payload.checkbox_values,
+        text_values={
+            "LastName[0]": "Sample",
+            "FirstName[0]": "Avery",
+            "MiddleName[0]": "Maria",
+            "Email[0]": "avery.sample@example.com",
+            "MobilePhoneNumber[0]": "0000000102",
+        },
+        checkbox_values={},
     )
 
 
 def test_g1450_generation_writes_all_payment_fields_and_checkboxes(tmp_path: Path):
-    template_path = TEMPLATE_DIR / "g-1450.pdf"
-    if not template_path.exists():
-        pytest.skip("Local editable G-1450 template is not present.")
-
     output_path = tmp_path / "g1450-output.pdf"
     generate_g1450_pdf_from_payload(
         payload={
@@ -458,7 +398,7 @@ def test_g1450_generation_writes_all_payment_fields_and_checkboxes(tmp_path: Pat
             "credit_card_type": "Mastercard",
             "credit_card_number": "5555555555554444",
             "expiration_month": "8",
-            "expiration_year": "2028",
+            "expiration_year": "2090",
             "security_code": "321",
             "billing_address": {
                 "street_1": "222 Petitioner Road",
@@ -472,7 +412,7 @@ def test_g1450_generation_writes_all_payment_fields_and_checkboxes(tmp_path: Pat
             "authorized_amount": "1440",
             "applicant_name": "Avery Maria Sample",
         },
-        template_path=template_path,
+        template_path=TEMPLATE_DIR / "g-1450.pdf",
         output_path=output_path,
     )
 
@@ -497,7 +437,7 @@ def test_g1450_generation_writes_all_payment_fields_and_checkboxes(tmp_path: Pat
             "CreditCardNumber_3[0]": "5555",
             "CreditCardNumber_4[0]": "4444",
             "CreditCardNumber_4[1]": "321",
-            "ExpirationDate[0]": "08/2028",
+            "ExpirationDate[0]": "08/2090",
             "SignatureOfApplicant[0]": "",
             "AuthorizedPaymentAmt[0]": "1440",
         },

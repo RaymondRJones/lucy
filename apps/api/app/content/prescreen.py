@@ -76,7 +76,7 @@ def q(
         "visible_when": visible_when or {},
         "elimination_text": elimination_text,
         "help_text": help_text,
-        "why": why or help_text,
+        "why": why,
         "smart_default_sources": smart_default_sources or [],
     }
 
@@ -321,7 +321,6 @@ PRESCREEN_QUESTIONS: list[dict[str, Any]] = [
         elimination_text="Hidden unless the beneficiary is inside the United States.",
         help_text="The simple adjustment path expects a clear entry record, usually shown by an I-94 and passport evidence.",
         why="Entry evidence drives both checklist items and form answers for the adjustment application.",
-        smart_default_sources=["beneficiary_entered_us_legally"],
     ),
     q(
         "last_entry_details",
@@ -431,7 +430,6 @@ PRESCREEN_QUESTIONS: list[dict[str, Any]] = [
         flag_title="Five-year address history will need more detail",
         flag_description="The I-485 workflow should collect prior physical addresses until the last five years are covered.",
         flag_category="packet_readiness",
-        flag_severity="important",
         elimination_text="Hidden unless the beneficiary is inside the United States.",
         help_text="This is the physical address where the applicant actually lives now, not only a mail pickup address.",
         why="The branching spec requires address history gap prevention; this screen starts the five-year address timeline.",
@@ -499,7 +497,6 @@ PRESCREEN_QUESTIONS: list[dict[str, Any]] = [
             "A recent visitor or ESTA entry followed closely by marriage or filing can raise fact-specific intent "
             "questions. Lucy should preserve facts, not coach an answer."
         ),
-        flag_severity="important",
         elimination_text="Only shown for B-2 visitor or ESTA/VWP answers.",
         help_text="Use neutral facts. Do not guess or write what you think USCIS wants to hear.",
         why="The packet reviewer needs to see timing facts early so the final review page can flag them plainly.",
@@ -513,12 +510,14 @@ PRESCREEN_QUESTIONS: list[dict[str, Any]] = [
         fields=[
             {"key": "marriage_date", "label": "Marriage date", "type": "date"},
             {"key": "marriage_city", "label": "City or town", "type": "text", "required": False},
-            {"key": "marriage_state_country", "label": "State/country", "type": "text", "required": False},
+            {"key": "marriage_state", "label": "State or province", "type": "text", "required": False},
+            {"key": "marriage_country", "label": "Country", "type": "text", "required": False},
         ],
         field_mappings={
             "marriage_date": "intake.marriage_date",
-            "marriage_city": "intake.marriage_city",
-            "marriage_state_country": "intake.marriage_state_country",
+            "marriage_city": "intake.marriage_place_city",
+            "marriage_state": "intake.marriage_place_state",
+            "marriage_country": "intake.marriage_place_country",
         },
         help_text="This becomes a shared default for I-130, I-130A, I-485, and checklist evidence.",
         why="Several forms ask the same marriage-date question. Saving it once lets Lucy reuse it consistently.",

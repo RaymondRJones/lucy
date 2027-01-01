@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.content.admission_classes import CLASS_OF_ADMISSION_OPTIONS, I94_INFO_SOURCE
+from app.content.admission_classes import CLASS_OF_ADMISSION_OPTIONS, I94_INFO_SOURCE, normalize_class_of_admission
 from app.content.family_questionnaires import (
     FAMILY_FORM_SOURCES,
     FAMILY_FORMS_VERIFIED_ON,
@@ -16,8 +16,8 @@ from app.content.family_questionnaires import (
     I130A_QUESTIONNAIRE,
     I130A_QUESTIONNAIRE_VERSION,
 )
+from app.content.i485_questionnaire import person_question_prompt
 
-SUPPLEMENTAL_FORMS_VERIFIED_ON = "2026-04-28"
 I765_VERIFIED_ON = "2026-05-09"
 I131_VERIFIED_ON = "2026-12-31"
 I864_HOUSEHOLD_HELP_VERIFIED_ON = "2026-05-02"
@@ -59,6 +59,11 @@ I765_LAST_ARRIVAL_STATUS_OPTIONS = [
     {"value": "parolee", "label": "Parolee"},
     {"value": "no status", "label": "No status"},
 ]
+I765_LAST_ARRIVAL_STATUS_OPTIONS += [
+    option
+    for option in CLASS_OF_ADMISSION_OPTIONS
+    if option["value"] not in {listed["value"] for listed in I765_LAST_ARRIVAL_STATUS_OPTIONS}
+]
 
 I765_CURRENT_STATUS_OPTIONS = [
     {"value": "B-2 visitor", "label": "B-2 visitor"},
@@ -72,7 +77,26 @@ I765_CURRENT_STATUS_OPTIONS = [
     {"value": "parolee", "label": "Parolee"},
     {"value": "deferred action", "label": "Deferred action"},
     {"value": "no status or category", "label": "No status or category"},
+    {"value": "TPS", "label": "Temporary Protected Status (TPS)"},
+    {"value": "asylum pending", "label": "Asylum application pending"},
+    {"value": "out of status", "label": "Out of status"},
 ]
+I765_CURRENT_STATUS_OPTIONS += [
+    option
+    for option in CLASS_OF_ADMISSION_OPTIONS
+    if option["value"] not in {listed["value"].split()[0] for listed in I765_CURRENT_STATUS_OPTIONS}
+]
+
+
+def i765_current_status(value: Any) -> Any:
+    """Returns the menu value for a bare class or "no status", and any other answer unchanged."""
+    if value == "no status":
+        return "no status or category"
+    code = normalize_class_of_admission(value)
+    return next(
+        (option["value"] for option in I765_CURRENT_STATUS_OPTIONS if option["value"].split()[0] == code),
+        value,
+    )
 
 SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
     "i131": {
@@ -118,7 +142,7 @@ SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
         ),
         "beneficiary_class_of_admission": (
             "Use the Class of Admission (COA) code from the applicant's latest I-94 or status approval, such as B-2.",
-            "If the applicant changed status after arrival, use the most recently issued class and the I-94 tied to that later approval notice. The dropdown includes common choices to avoid typos, but the source record is the authority.",
+            "If the applicant changed status after arrival, use the most recently issued class and the I-94 tied to that later approval notice. If the class is not in the list, choose Other and type it exactly as the record shows it.",
         ),
         "beneficiary_i94_number": (
             "Enter the I-94 number from the applicant's most recent I-94 record.",
@@ -126,15 +150,15 @@ SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
         ),
         "beneficiary_i94_expiration": (
             "Use the authorized-stay expiration from the latest I-94, if there is a date.",
-            "For students or others whose I-94 says D/S, the transcript suggests leaving the date field blank in the PDF and writing D/S after printing if needed.",
+            "If the I-94 says D/S (duration of status), as it does for many students, choose D/S instead of a date and Lucy prints D/S.",
         ),
         "i131_removal_proceedings": (
             "Answer whether the applicant has been in exclusion, deportation, or removal proceedings.",
             "The transcript flags immigration proceedings as a reason advance parole can be risky or unavailable. A yes answer needs careful review before relying on this standard flow.",
         ),
         "i131_prior_reentry_refugee_document": (
-            "Answer whether the applicant previously received a re-entry permit, refugee travel document, or advance parole.",
-            "The walkthrough gives DACA advance parole as an example of a prior document that should be disclosed. If yes, capture whether the document is still in the applicant's possession.",
+            "Answer yes only if the applicant was ever issued a reentry permit or a refugee travel document.",
+            "Advance parole does not count here, including DACA advance parole. It belongs in Part 4, Item 3.a. If yes, capture whether the document is still in the applicant's possession.",
         ),
         "i131_prior_advance_parole": (
             "Answer whether the applicant previously received advance parole.",
@@ -320,8 +344,8 @@ SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
             "Enter the total of the income lines used in Part 6, not just a tax-return household total.",
             "The transcript flags a common mistake: sponsors who file jointly should not put joint income here unless the spouse or household member is actually contributing income and properly included.",
         ),
-        "i864_filed_recent_tax_return": (
-            "Answer whether the sponsor filed the most recent required federal tax return.",
+        "i864_filed_three_recent_tax_returns": (
+            "Answer yes only if the sponsor filed a federal tax return for every one of the three most recent tax years.",
             "If no, the sponsor usually needs a clear explanation and evidence of why filing was not required. Tax evidence is central to the I-864 review.",
         ),
         "i864_cash_assets": (
@@ -361,6 +385,8 @@ def q(
     risk_when: Any = None,
     risk_code: str | None = None,
     help_text: str | None = None,
+    allow_other: bool = False,
+    alternate_value: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": question_id,
@@ -374,6 +400,8 @@ def q(
         "risk_when": risk_when,
         "risk_code": risk_code,
         "help_text": help_text,
+        "allow_other": allow_other,
+        "alternate_value": alternate_value,
     }
 
 
@@ -410,18 +438,18 @@ I765_QUESTIONNAIRE: list[dict[str, Any]] = [
         "pdf_part": "Part 2, Items 5-6",
         "local_pdf_pages": [2],
         "questions": [
-            q("beneficiary_mailing_in_care_of", "Mailing address in care of name", "text", required=False, pdf_ref="Part 2, Item 5.a"),
-            q("beneficiary_mailing_address_line1", "Mailing street number and name", "text", pdf_ref="Part 2, Item 5.b", db_path="intake.beneficiary_current_address_line1"),
-            q("beneficiary_mailing_address_line2", "Mailing apartment, suite, or floor", "text", required=False, pdf_ref="Part 2, Item 5.c", db_path="intake.beneficiary_current_address_line2"),
-            q("beneficiary_mailing_city", "Mailing city or town", "text", pdf_ref="Part 2, Item 5.d", db_path="intake.beneficiary_current_city"),
-            q("beneficiary_mailing_state", "Mailing state", "text", pdf_ref="Part 2, Item 5.e", db_path="intake.beneficiary_current_state"),
-            q("beneficiary_mailing_zip", "Mailing ZIP code", "text", pdf_ref="Part 2, Item 5.f", db_path="intake.beneficiary_current_zip"),
-            q("i765_physical_same_as_mailing", "Is the physical address the same as the mailing address?", "boolean", pdf_ref="Part 2, Item 6", ideal_answer=True),
-            q("beneficiary_physical_address_line1", "Physical street number and name, if different", "text", required=False, pdf_ref="Part 2, Item 7.a"),
-            q("beneficiary_physical_address_line2", "Physical apartment, suite, or floor, if different", "text", required=False, pdf_ref="Part 2, Item 7.b"),
-            q("beneficiary_physical_city", "Physical city or town, if different", "text", required=False, pdf_ref="Part 2, Item 7.c"),
-            q("beneficiary_physical_state", "Physical state, if different", "text", required=False, pdf_ref="Part 2, Item 7.d"),
-            q("beneficiary_physical_zip", "Physical ZIP code, if different", "text", required=False, pdf_ref="Part 2, Item 7.e"),
+            q("beneficiary_mailing_in_care_of", "Mailing address in care of name", "text", required=False, pdf_ref="Part 2, Item 5.a", db_path="intake.beneficiary_mailing_in_care_of"),
+            q("beneficiary_mailing_address_line1", "Mailing street number and name", "text", pdf_ref="Part 2, Item 5.b", db_path="intake.beneficiary_mailing_address_line1"),
+            q("beneficiary_mailing_address_line2", "Mailing apartment, suite, or floor", "text", required=False, pdf_ref="Part 2, Item 5.c", db_path="intake.beneficiary_mailing_address_line2"),
+            q("beneficiary_mailing_city", "Mailing city or town", "text", pdf_ref="Part 2, Item 5.d", db_path="intake.beneficiary_mailing_city"),
+            q("beneficiary_mailing_state", "Mailing state", "text", pdf_ref="Part 2, Item 5.e", db_path="intake.beneficiary_mailing_state"),
+            q("beneficiary_mailing_zip", "Mailing ZIP code", "text", pdf_ref="Part 2, Item 5.f", db_path="intake.beneficiary_mailing_zip"),
+            q("i765_physical_same_as_mailing", "Is the physical address the same as the mailing address?", "boolean", pdf_ref="Part 2, Item 6", ideal_answer=True, db_path="intake.beneficiary_mailing_same_as_physical"),
+            q("beneficiary_physical_address_line1", "Physical street number and name, if different", "text", required=False, pdf_ref="Part 2, Item 7.a", db_path="intake.beneficiary_current_address_line1"),
+            q("beneficiary_physical_address_line2", "Physical apartment, suite, or floor, if different", "text", required=False, pdf_ref="Part 2, Item 7.b", db_path="intake.beneficiary_current_address_line2"),
+            q("beneficiary_physical_city", "Physical city or town, if different", "text", required=False, pdf_ref="Part 2, Item 7.c", db_path="intake.beneficiary_current_city"),
+            q("beneficiary_physical_state", "Physical state, if different", "text", required=False, pdf_ref="Part 2, Item 7.d", db_path="intake.beneficiary_current_state"),
+            q("beneficiary_physical_zip", "Physical ZIP code, if different", "text", required=False, pdf_ref="Part 2, Item 7.e", db_path="intake.beneficiary_current_zip"),
         ],
     },
     {
@@ -431,7 +459,7 @@ I765_QUESTIONNAIRE: list[dict[str, Any]] = [
         "local_pdf_pages": [2, 3],
         "questions": [
             q("beneficiary_a_number", "Alien Registration Number, if any", "text", required=False, pdf_ref="Part 2, Item 8", db_path="intake.beneficiary_a_number"),
-            q("beneficiary_uscis_online_account_number", "USCIS online account number, if any", "text", required=False, pdf_ref="Part 2, Item 9"),
+            q("beneficiary_uscis_online_account_number", "USCIS online account number, if any", "text", required=False, pdf_ref="Part 2, Item 9", db_path="intake.beneficiary_uscis_online_account_number"),
             q("beneficiary_sex", "Sex", "select", pdf_ref="Part 2, Item 10", db_path="intake.beneficiary_sex", options=[{"value": "female", "label": "Female"}, {"value": "male", "label": "Male"}]),
             q(
                 "beneficiary_current_marital_status",
@@ -471,8 +499,8 @@ I765_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_passport_expiration", "Passport expiration date", "date", pdf_ref="Part 2, Item 20.e", db_path="intake.beneficiary_passport_expiration"),
             q("beneficiary_last_arrival_date", "Date of last arrival into the United States", "date", pdf_ref="Part 2, Item 21", db_path="intake.beneficiary_last_arrival_date"),
             q("beneficiary_last_arrival_place", "Place of last arrival into the United States", "text", pdf_ref="Part 2, Item 22"),
-            q("beneficiary_class_of_admission", "Immigration status at last arrival", "select", pdf_ref="Part 2, Item 23", db_path="intake.beneficiary_class_of_admission", options=I765_LAST_ARRIVAL_STATUS_OPTIONS),
-            q("beneficiary_current_immigration_status", "Current immigration status or category", "select", pdf_ref="Part 2, Item 24", db_path="intake.beneficiary_current_immigration_status", options=I765_CURRENT_STATUS_OPTIONS),
+            q("beneficiary_class_of_admission", "Immigration status at last arrival", "select", pdf_ref="Part 2, Item 23", db_path="intake.beneficiary_class_of_admission", options=I765_LAST_ARRIVAL_STATUS_OPTIONS, allow_other=True),
+            q("beneficiary_current_immigration_status", "Current immigration status or category", "select", pdf_ref="Part 2, Item 24", db_path="intake.beneficiary_current_immigration_status", options=I765_CURRENT_STATUS_OPTIONS, allow_other=True),
             q(
                 "i765_eligibility_category",
                 "Eligibility category",
@@ -486,7 +514,7 @@ I765_QUESTIONNAIRE: list[dict[str, Any]] = [
                     {"value": "other", "label": "Other category or unsure"},
                 ],
             ),
-            q("i765_arrested_or_convicted", "Has the applicant ever been arrested for or convicted of any crime?", "boolean", pdf_ref="Part 2, Item 30", ideal_answer=False, risk_when=True, risk_code="criminal_history", db_path="intake.criminal_history"),
+            q("i765_arrested_or_convicted", "Has the applicant ever been arrested for or convicted of any crime?", "boolean", required=False, pdf_ref="Part 2, Item 30", ideal_answer=False, risk_when=True, risk_code="criminal_history"),
         ],
     },
     {
@@ -496,7 +524,7 @@ I765_QUESTIONNAIRE: list[dict[str, Any]] = [
         "local_pdf_pages": [4, 5, 6, 7],
         "questions": [
             q("beneficiary_phone", "Applicant daytime phone number", "text", pdf_ref="Part 3, Item 3", db_path="intake.beneficiary_phone"),
-            q("beneficiary_mobile_phone", "Applicant mobile phone number", "text", required=False, pdf_ref="Part 3, Item 4"),
+            q("beneficiary_mobile_phone", "Applicant mobile phone number", "text", required=False, pdf_ref="Part 3, Item 4", db_path="intake.beneficiary_mobile_phone"),
             q("beneficiary_email", "Applicant email address", "text", pdf_ref="Part 3, Item 5", db_path="intake.beneficiary_email"),
             q("applicant_reviewed_certification", "Applicant has reviewed the certification and understands the form must be signed", "boolean", pdf_ref="Part 3", ideal_answer=True, risk_when=False, risk_code="unsigned_form_risk"),
             q("interpreter_used", "Was an interpreter used?", "boolean", required=False, pdf_ref="Part 4", ideal_answer=False),
@@ -561,30 +589,30 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
         "pdf_part": "Part 2, Items 3-15",
         "local_pdf_pages": [5, 6, 7],
         "questions": [
-            q("beneficiary_mailing_in_care_of", "Mailing address in care of name", "text", required=False, pdf_ref="Part 2, Item 3.a"),
-            q("beneficiary_mailing_address_line1", "Mailing street number and name", "text", pdf_ref="Part 2, Item 3.b", db_path="intake.beneficiary_current_address_line1"),
-            q("beneficiary_mailing_address_line2", "Mailing apartment, suite, or floor", "text", required=False, pdf_ref="Part 2, Item 3.c", db_path="intake.beneficiary_current_address_line2"),
-            q("beneficiary_mailing_city", "Mailing city or town", "text", pdf_ref="Part 2, Item 3.d", db_path="intake.beneficiary_current_city"),
-            q("beneficiary_mailing_state", "Mailing state", "text", pdf_ref="Part 2, Item 3.e", db_path="intake.beneficiary_current_state"),
-            q("beneficiary_mailing_zip", "Mailing ZIP code", "text", pdf_ref="Part 2, Item 3.f", db_path="intake.beneficiary_current_zip"),
-            q("beneficiary_mailing_country", "Mailing country", "country", pdf_ref="Part 2, Item 3.i"),
-            q("i131_physical_same_as_mailing", "Is the physical address the same as the mailing address?", "boolean", pdf_ref="Part 2, Item 4", ideal_answer=True),
-            q("beneficiary_physical_address_line1", "Physical street number and name, if different", "text", required=False, pdf_ref="Part 2, Item 4.b"),
-            q("beneficiary_physical_address_line2", "Physical apartment, suite, or floor, if different", "text", required=False, pdf_ref="Part 2, Item 4.c"),
-            q("beneficiary_physical_city", "Physical city or town, if different", "text", required=False, pdf_ref="Part 2, Item 4.d"),
-            q("beneficiary_physical_state", "Physical state, if different", "text", required=False, pdf_ref="Part 2, Item 4.e"),
-            q("beneficiary_physical_zip", "Physical ZIP code, if different", "text", required=False, pdf_ref="Part 2, Item 4.f"),
-            q("beneficiary_physical_country", "Physical country, if different", "country", required=False, pdf_ref="Part 2, Item 4"),
+            q("beneficiary_mailing_in_care_of", "Mailing address in care of name", "text", required=False, pdf_ref="Part 2, Item 3.a", db_path="intake.beneficiary_mailing_in_care_of"),
+            q("beneficiary_mailing_address_line1", "Mailing street number and name", "text", pdf_ref="Part 2, Item 3.b", db_path="intake.beneficiary_mailing_address_line1"),
+            q("beneficiary_mailing_address_line2", "Mailing apartment, suite, or floor", "text", required=False, pdf_ref="Part 2, Item 3.c", db_path="intake.beneficiary_mailing_address_line2"),
+            q("beneficiary_mailing_city", "Mailing city or town", "text", pdf_ref="Part 2, Item 3.d", db_path="intake.beneficiary_mailing_city"),
+            q("beneficiary_mailing_state", "Mailing state", "text", pdf_ref="Part 2, Item 3.e", db_path="intake.beneficiary_mailing_state"),
+            q("beneficiary_mailing_zip", "Mailing ZIP code", "text", pdf_ref="Part 2, Item 3.f", db_path="intake.beneficiary_mailing_zip"),
+            q("beneficiary_mailing_country", "Mailing country", "country", pdf_ref="Part 2, Item 3.i", db_path="intake.beneficiary_mailing_country"),
+            q("i131_physical_same_as_mailing", "Is the physical address the same as the mailing address?", "boolean", pdf_ref="Part 2, Item 4", ideal_answer=True, db_path="intake.beneficiary_mailing_same_as_physical"),
+            q("beneficiary_physical_address_line1", "Physical street number and name, if different", "text", required=False, pdf_ref="Part 2, Item 4.b", db_path="intake.beneficiary_current_address_line1"),
+            q("beneficiary_physical_address_line2", "Physical apartment, suite, or floor, if different", "text", required=False, pdf_ref="Part 2, Item 4.c", db_path="intake.beneficiary_current_address_line2"),
+            q("beneficiary_physical_city", "Physical city or town, if different", "text", required=False, pdf_ref="Part 2, Item 4.d", db_path="intake.beneficiary_current_city"),
+            q("beneficiary_physical_state", "Physical state, if different", "text", required=False, pdf_ref="Part 2, Item 4.e", db_path="intake.beneficiary_current_state"),
+            q("beneficiary_physical_zip", "Physical ZIP code, if different", "text", required=False, pdf_ref="Part 2, Item 4.f", db_path="intake.beneficiary_current_zip"),
+            q("beneficiary_physical_country", "Physical country, if different", "country", required=False, pdf_ref="Part 2, Item 4", db_path="intake.beneficiary_current_country"),
             q("beneficiary_a_number", "Alien Registration Number, if any", "text", required=False, pdf_ref="Part 2, Item 5", db_path="intake.beneficiary_a_number"),
             q("beneficiary_country_of_birth", "Country of birth", "country", pdf_ref="Part 2, Item 6", db_path="intake.beneficiary_country_of_birth"),
             q("beneficiary_country_of_citizenship", "Country of citizenship or nationality", "country", pdf_ref="Part 2, Item 7", db_path="intake.beneficiary_country_of_citizenship"),
             q("beneficiary_sex", "Sex", "select", pdf_ref="Part 2, Item 8", db_path="intake.beneficiary_sex", options=[{"value": "female", "label": "Female"}, {"value": "male", "label": "Male"}]),
             q("beneficiary_date_of_birth", "Date of birth", "date", pdf_ref="Part 2, Item 9", db_path="intake.beneficiary_date_of_birth"),
             q("beneficiary_social_security_number", "Social Security number, if any", "text", required=False, pdf_ref="Part 2, Item 10", db_path="intake.beneficiary_social_security_number"),
-            q("beneficiary_uscis_online_account_number", "USCIS online account number, if any", "text", required=False, pdf_ref="Part 2, Item 11"),
-            q("beneficiary_class_of_admission", "Class of Admission (COA), such as B-2", "select", pdf_ref="Part 2, Item 12", db_path="intake.beneficiary_class_of_admission", options=CLASS_OF_ADMISSION_OPTIONS),
+            q("beneficiary_uscis_online_account_number", "USCIS online account number, if any", "text", required=False, pdf_ref="Part 2, Item 11", db_path="intake.beneficiary_uscis_online_account_number"),
+            q("beneficiary_class_of_admission", "Class of Admission (COA), such as B-2", "select", pdf_ref="Part 2, Item 12", db_path="intake.beneficiary_class_of_admission", options=CLASS_OF_ADMISSION_OPTIONS, allow_other=True),
             q("beneficiary_i94_number", "Form I-94 arrival-departure record number", "text", pdf_ref="Part 2, Item 13", db_path="intake.beneficiary_i94_number"),
-            q("beneficiary_i94_expiration", "Date authorized stay expires, if any", "date", required=False, pdf_ref="Part 2, Item 14", db_path="intake.beneficiary_status_expires_on"),
+            q("beneficiary_i94_expiration", "Date authorized stay expires, if any", "date", required=False, pdf_ref="Part 2, Item 14", db_path="intake.beneficiary_status_expires_on", alternate_value="D/S"),
             q("beneficiary_uspid", "eMedical U.S. Parolee ID (USPID), if any", "text", required=False, pdf_ref="Part 2, Item 15"),
         ],
     },
@@ -709,7 +737,7 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
         "local_pdf_pages": [11, 12, 13, 14],
         "questions": [
             q("beneficiary_phone", "Applicant daytime phone number", "text", required=False, pdf_ref="Part 9, Item 1", db_path="intake.beneficiary_phone"),
-            q("beneficiary_mobile_phone", "Applicant mobile phone number", "text", required=False, pdf_ref="Part 9, Item 2"),
+            q("beneficiary_mobile_phone", "Applicant mobile phone number", "text", required=False, pdf_ref="Part 9, Item 2", db_path="intake.beneficiary_mobile_phone"),
             q("beneficiary_email", "Applicant email address", "text", pdf_ref="Part 9, Item 3", db_path="intake.beneficiary_email"),
             q("applicant_reviewed_certification", "Applicant has reviewed the certification and understands the form must be signed", "boolean", pdf_ref="Part 9", ideal_answer=True, risk_when=False, risk_code="unsigned_form_risk"),
             q("interpreter_used", "Was an interpreter used?", "boolean", required=False, pdf_ref="Part 10", ideal_answer=False),
@@ -750,7 +778,7 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
     {
         "id": "i864_page_02_sponsor_address_status",
         "title": "Sponsor Address, Birth, and Status",
-        "pdf_part": "Part 2, Items 2-14",
+        "pdf_part": "Part 2, Items 2-12",
         "local_pdf_pages": [2],
         "questions": [
             q("petitioner_mailing_in_care_of", "Sponsor mailing address in care of name", "text", required=False, pdf_ref="Part 2, Item 2.a", db_path="intake.petitioner_mailing_in_care_of"),
@@ -759,7 +787,7 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("petitioner_current_city", "Sponsor mailing city or town", "text", pdf_ref="Part 2, Item 2.e", db_path="intake.petitioner_current_city"),
             q("petitioner_current_state", "Sponsor mailing state", "text", pdf_ref="Part 2, Item 2.f", db_path="intake.petitioner_current_state"),
             q("petitioner_current_zip", "Sponsor mailing ZIP code", "text", pdf_ref="Part 2, Item 2.g", db_path="intake.petitioner_current_zip"),
-            q("i864_physical_same_as_mailing", "Is the sponsor's physical address the same as mailing address?", "boolean", pdf_ref="Part 2, Item 3", ideal_answer=True),
+            q("i864_physical_same_as_mailing", "Is the sponsor's physical address the same as mailing address?", "boolean", pdf_ref="Part 2, Item 3", ideal_answer=True, db_path="intake.petitioner_mailing_same_as_physical"),
             q("petitioner_physical_address_line1", "Sponsor physical street number and name, if different from mailing", "text", required=False, pdf_ref="Part 2, Item 4", db_path="intake.petitioner_physical_address_line1"),
             q("petitioner_physical_address_line2", "Sponsor physical apartment, suite, or floor", "text", required=False, pdf_ref="Part 2, Item 4", db_path="intake.petitioner_physical_address_line2"),
             q("petitioner_physical_city", "Sponsor physical city or town", "text", required=False, pdf_ref="Part 2, Item 4", db_path="intake.petitioner_physical_city"),
@@ -768,14 +796,14 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("petitioner_country_of_domicile", "Sponsor country of domicile", "country", pdf_ref="Part 2, Item 5", db_path="intake.petitioner_country_of_domicile", ideal_answer="United States", risk_when="not_united_states", risk_code="i864_domicile_review"),
             q("petitioner_date_of_birth", "Sponsor date of birth", "date", pdf_ref="Part 2, Item 6", db_path="intake.petitioner_date_of_birth"),
             q("petitioner_country_of_birth", "Sponsor country of birth", "country", pdf_ref="Part 2, Item 7", db_path="intake.petitioner_country_of_birth"),
-            q("petitioner_social_security_number", "Sponsor Social Security number", "text", pdf_ref="Part 2, Item 10", db_path="intake.petitioner_social_security_number"),
+            q("petitioner_social_security_number", "Sponsor Social Security number", "text", pdf_ref="Part 2, Item 8", db_path="intake.petitioner_social_security_number"),
             q("petitioner_a_number", "Sponsor A-Number, if any", "text", required=False, pdf_ref="Part 2, Item 10", db_path="intake.petitioner_a_number"),
             q("petitioner_uscis_online_account_number", "Sponsor USCIS online account number, if any", "text", required=False, pdf_ref="Part 2, Item 11", db_path="intake.petitioner_uscis_online_account_number"),
             q(
                 "petitioner_citizenship_status",
                 "Sponsor immigration/citizenship status",
                 "select",
-                pdf_ref="Part 2, Item 11",
+                pdf_ref="Part 2, Item 9",
                 db_path="intake.petitioner_citizenship_status",
                 ideal_answer="us_citizen",
                 risk_when="not_us_citizen",
@@ -786,7 +814,7 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
                     {"value": "lpr", "label": "Lawful permanent resident"},
                 ],
             ),
-            q("spouse_us_military", "Is the sponsor on active duty in the U.S. Armed Forces or Coast Guard?", "boolean", required=False, pdf_ref="Part 2, Item 14", ideal_answer=False),
+            q("spouse_us_military", "Is the sponsor on active duty in the U.S. Armed Forces or Coast Guard?", "boolean", required=False, pdf_ref="Part 2, Item 12", ideal_answer=False),
         ],
     },
     {
@@ -798,7 +826,7 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_last_name", "Principal immigrant family name", "text", pdf_ref="Part 3, Item 1.a", db_path="intake.beneficiary_last_name"),
             q("beneficiary_first_name", "Principal immigrant given name", "text", pdf_ref="Part 3, Item 1.b", db_path="intake.beneficiary_first_name"),
             q("beneficiary_middle_name", "Principal immigrant middle name", "text", required=False, pdf_ref="Part 3, Item 1.c", db_path="intake.beneficiary_middle_name"),
-            q("beneficiary_mailing_in_care_of", "Principal immigrant mailing address in care of name", "text", required=False, pdf_ref="Part 3, Item 2"),
+            q("beneficiary_mailing_in_care_of", "Principal immigrant mailing address in care of name", "text", required=False, pdf_ref="Part 3, Item 2", db_path="intake.beneficiary_mailing_in_care_of"),
             q("beneficiary_mailing_address_line1", "Principal immigrant mailing street number and name", "text", pdf_ref="Part 3, Item 2", db_path="intake.beneficiary_mailing_address_line1"),
             q("beneficiary_mailing_address_line2", "Principal immigrant mailing apartment, suite, or floor", "text", required=False, pdf_ref="Part 3, Item 2", db_path="intake.beneficiary_mailing_address_line2"),
             q("beneficiary_mailing_city", "Principal immigrant mailing city or town", "text", pdf_ref="Part 3, Item 2", db_path="intake.beneficiary_mailing_city"),
@@ -819,7 +847,7 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
         "questions": [
             q("i864_only_principal_immigrant", "Is the sponsor sponsoring only the principal immigrant listed above?", "boolean", pdf_ref="Part 4, Item 1", ideal_answer=True, risk_when=False, risk_code="i864_multiple_immigrants"),
             q("i864_sponsoring_family_members", "Is the sponsor also sponsoring family members immigrating with the principal immigrant?", "boolean", pdf_ref="Part 4, Item 2", ideal_answer=False, risk_when=True, risk_code="i864_multiple_immigrants"),
-            q("i864_total_immigrants", "Total number of immigrants sponsored on this affidavit", "number", pdf_ref="Part 4, Item 28", ideal_answer=1, risk_when="not_1", risk_code="i864_multiple_immigrants"),
+            q("i864_total_immigrants", "Total number of immigrants sponsored on this affidavit", "number", pdf_ref="Part 5, Item 1", ideal_answer=1, risk_when="not_1", risk_code="i864_multiple_immigrants"),
             q("household_size", "Total I-864 household size", "number", pdf_ref="Part 5, Item 8", db_path="intake.household_size"),
             q("i864_sponsor_married_count", "Spouse count, if not already counted", "number", required=False, pdf_ref="Part 5, Item 3"),
             q("i864_dependent_children_count", "Dependent children count", "number", required=False, pdf_ref="Part 5, Item 4"),
@@ -853,14 +881,14 @@ I864_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("petitioner_current_occupation", "Sponsor occupation or job title", "text", required=False, pdf_ref="Part 6, Item 1", db_path="intake.petitioner_current_occupation"),
             q("petitioner_current_employer", "Current employer name", "text", required=False, pdf_ref="Part 6, Item 2", db_path="intake.petitioner_current_employer"),
             q("annual_income", "Sponsor current individual annual income", "number", pdf_ref="Part 6, Item 7", db_path="intake.annual_income", risk_when="zero_or_less", risk_code="i864_income_review"),
-            q("i864_household_income", "Total household income", "number", pdf_ref="Part 6, Item 15"),
-            q("i864_filed_recent_tax_return", "Has the sponsor filed a Federal income tax return for the most recent tax year?", "boolean", pdf_ref="Part 6, Item 18", ideal_answer=True, risk_when=False, risk_code="i864_tax_review"),
-            q("i864_tax_year_1", "Most recent tax year", "number", pdf_ref="Part 6, Item 19.a"),
-            q("i864_tax_income_1", "Total income for most recent tax year", "number", pdf_ref="Part 6, Item 19.a"),
-            q("i864_tax_year_2", "Second most recent tax year", "number", required=False, pdf_ref="Part 6, Item 19.b"),
-            q("i864_tax_income_2", "Total income for second most recent tax year", "number", required=False, pdf_ref="Part 6, Item 19.b"),
-            q("i864_tax_year_3", "Third most recent tax year", "number", required=False, pdf_ref="Part 6, Item 19.c"),
-            q("i864_tax_income_3", "Total income for third most recent tax year", "number", required=False, pdf_ref="Part 6, Item 19.c"),
+            q("i864_household_income", "Total household income", "number", pdf_ref="Part 6, Item 12"),
+            q("i864_filed_three_recent_tax_returns", "Has the sponsor filed a Federal income tax return for each of the three most recent tax years?", "boolean", pdf_ref="Part 6, Item 15", ideal_answer=True, risk_when=False, risk_code="i864_tax_review"),
+            q("i864_tax_year_1", "Most recent tax year", "number", pdf_ref="Part 6, Item 16.a"),
+            q("i864_tax_income_1", "Total income for most recent tax year", "number", pdf_ref="Part 6, Item 16.a"),
+            q("i864_tax_year_2", "Second most recent tax year", "number", required=False, pdf_ref="Part 6, Item 16.b"),
+            q("i864_tax_income_2", "Total income for second most recent tax year", "number", required=False, pdf_ref="Part 6, Item 16.b"),
+            q("i864_tax_year_3", "Third most recent tax year", "number", required=False, pdf_ref="Part 6, Item 16.c"),
+            q("i864_tax_income_3", "Total income for third most recent tax year", "number", required=False, pdf_ref="Part 6, Item 16.c"),
             q("i864_cash_assets", "Sponsor cash, savings, and checking account asset value", "number", required=False, pdf_ref="Part 7, Item 1"),
             q("i864_total_assets", "Total value of assets used, if any", "number", required=False, pdf_ref="Part 7, Items 4 and 10"),
         ],
@@ -986,8 +1014,8 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
         "form_key": "i864",
         "form_code": "I-864",
         "title": "Affidavit of Support Under Section 213A of the INA",
-        "version": "i864-10-17-24-v1",
-        "verified_on": SUPPLEMENTAL_FORMS_VERIFIED_ON,
+        "version": "i864-08-24-26-v1",
+        "verified_on": I864_EDITION_VERIFIED_ON,
         "official_url": "https://www.uscis.gov/i-864",
         "official_pdf_url": "https://www.uscis.gov/sites/default/files/document/forms/i-864.pdf",
         "local_template_pdf": "blank-immigration-documents/i-864.pdf",
@@ -1016,52 +1044,6 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
 }
 
 
-QUESTION_LABEL_STARTERS = (
-    "is ",
-    "are ",
-    "was ",
-    "were ",
-    "do ",
-    "does ",
-    "did ",
-    "has ",
-    "have ",
-    "had ",
-    "can ",
-    "will ",
-    "would ",
-    "should ",
-)
-
-
-def _lower_first(text: str) -> str:
-    stripped = text.strip()
-    if not stripped:
-        return stripped
-    return f"{stripped[:1].lower()}{stripped[1:]}"
-
-
-def _is_question_label(label: str) -> bool:
-    normalized = label.strip().lower()
-    return label.strip().endswith("?") or normalized.startswith(QUESTION_LABEL_STARTERS)
-
-
-def _clean_field_label(label: str, prefixes: tuple[str, ...] = ()) -> str:
-    cleaned = label.strip().rstrip(".")
-    lowered = cleaned.lower()
-    for prefix in prefixes:
-        if lowered.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip()
-            break
-    return _lower_first(cleaned)
-
-
-def _person_question_prompt(label: str, subject: str, prefixes: tuple[str, ...] = ()) -> str:
-    if _is_question_label(label):
-        return f"Answer this for the {subject}: {_lower_first(label)}"
-    return f"This asks for the {subject}'s {_clean_field_label(label, prefixes)}."
-
-
 def _default_supplemental_help(
     form_key: str,
     question_id: str,
@@ -1071,7 +1053,7 @@ def _default_supplemental_help(
     required: bool,
     risk_code: str | None,
 ) -> tuple[str, str]:
-    form_code = SUPPLEMENTAL_FORM_CONFIGS.get(form_key, {}).get("form_code", form_key.upper())
+    form_code = SUPPLEMENTAL_FORM_CONFIGS[form_key]["form_code"]
     required_note = "This section expects an answer." if required else "If it truly does not apply, leave it blank or flag it for review."
 
     if question_id.startswith("beneficiary_"):
@@ -1082,13 +1064,13 @@ def _default_supplemental_help(
             else f"Use the same applicant details on Form {form_code}, the I-485, and supporting records."
         )
         return (
-            _person_question_prompt(label, subject, ("applicant ", "principal immigrant ")),
+            person_question_prompt(label, subject, ("applicant ", "principal immigrant ")),
             f"Answer for the {subject}, not the petitioner or sponsor unless this question says otherwise. {required_note} {context}",
         )
     if question_id.startswith("petitioner_"):
         subject = "sponsor" if form_key == "i864" else "petitioner"
         return (
-            _person_question_prompt(label, subject, (f"{subject} ",)),
+            person_question_prompt(label, subject, (f"{subject} ",)),
             f"Answer for the person signing Form {form_code} as {subject}. {required_note} Keep {subject} identity, address, income, and tax facts consistent with evidence.",
         )
     if risk_code:

@@ -1,30 +1,17 @@
-type G1450CardValidationPayload = {
-  cardholder_name: string;
-  credit_card_type?: string;
-  credit_card_number: string;
-  expiration_month: string;
-  expiration_year: string;
-  security_code: string;
-  billing_address: {
-    street_1: string;
-    city: string;
-    state: string;
-    postal_code: string;
-  };
-};
+import type { G1450GeneratePayload, G1650BankDetails } from "@/lib/types";
 
-function fieldIssue(label: string, value: string, minimumLength: number, unit = "characters") {
+function fieldIssue(label: string, value: string, minimumLength: number) {
   const trimmed = value.trim();
   if (!trimmed) {
     return label;
   }
   if (trimmed.length < minimumLength) {
-    return `${label} (${minimumLength}+ ${unit})`;
+    return `${label} (${minimumLength}+ characters)`;
   }
   return null;
 }
 
-export function getG1450PaymentFieldIssues(form: G1450CardValidationPayload) {
+export function getG1450PaymentFieldIssues(form: G1450GeneratePayload) {
   const cardDigits = form.credit_card_number.replace(/\D/g, "");
   return [
     fieldIssue("cardholder name", form.cardholder_name, 1),
@@ -40,14 +27,7 @@ export function getG1450PaymentFieldIssues(form: G1450CardValidationPayload) {
   ].filter((value): value is string => Boolean(value));
 }
 
-export function getG1650PaymentFieldIssues(form: {
-  account_ownership: string;
-  account_holder_name: string;
-  business_name: string;
-  bank_name: string;
-  routing_number: string;
-  account_number: string;
-}) {
+export function getG1650PaymentFieldIssues(form: G1650BankDetails) {
   const routingDigits = form.routing_number.replace(/\D/g, "");
   const accountDigits = form.account_number.replace(/\D/g, "");
   return [
@@ -61,11 +41,5 @@ export function getG1650PaymentFieldIssues(form: {
 }
 
 export function formatFieldList(values: string[]) {
-  if (values.length <= 1) {
-    return values.join("");
-  }
-  if (values.length === 2) {
-    return `${values[0]} and ${values[1]}`;
-  }
-  return `${values.slice(0, -1).join(", ")}, and ${values[values.length - 1]}`;
+  return new Intl.ListFormat("en-US").format(values);
 }

@@ -3,6 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
+import readline from "node:readline";
 
 import { lanApiEnv } from "./lan-access.mjs";
 import { PYTHON, requirePython } from "./python.mjs";
@@ -55,7 +56,7 @@ function detectLanAddress() {
 }
 
 function normalizeLocalName(value) {
-  const rawName = String(value ?? "").trim();
+  const rawName = value.trim();
   if (!rawName) {
     return null;
   }
@@ -91,21 +92,9 @@ function canListen(port) {
 }
 
 function prefixStream(stream, label) {
-  let buffered = "";
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk) => {
-    buffered += chunk;
-    const lines = buffered.split(/\r?\n/);
-    buffered = lines.pop() ?? "";
-    for (const line of lines) {
-      if (line.trim()) {
-        console.log(`[${label}] ${line}`);
-      }
-    }
-  });
-  stream.on("end", () => {
-    if (buffered.trim()) {
-      console.log(`[${label}] ${buffered}`);
+  readline.createInterface({ input: stream }).on("line", (line) => {
+    if (line.trim()) {
+      console.log(`[${label}] ${line}`);
     }
   });
 }
@@ -213,9 +202,7 @@ const children = [
 
 function stopChildren(signal) {
   for (const child of children) {
-    if (!child.killed) {
-      child.kill(signal);
-    }
+    child.kill(signal);
   }
 }
 

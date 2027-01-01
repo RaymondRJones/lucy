@@ -27,19 +27,25 @@ from app.services.pdf_fields import (
     PART14_ADDITIONAL_INFO_FIELDS,
     US_STATE_CODES,
     add_unit_fields,
+    address_continuation_text,
     as_pdf_date,
     employment_continuation_line,
+    employment_entries_from_value,
     entry_has_content,
+    entry_is_repeated,
     field_length_warning,
     is_us_country,
     normalize_us_state,
     normalized_address_for_pdf,
+    number_for_pdf,
     overlong_field_names,
     read_blank_template,
     set_checkbox_values,
     set_text_values,
+    split_family_first_name,
     unprintable_character_warning,
     use_saved_appearances,
+    weight_digits,
     without_notes,
 )
 
@@ -65,9 +71,7 @@ STATE_CHOICE_FIELDS = {
     "Pt1Line18_State[0]",
     "Pt1Line18_CurrentState[0]",
     "Pt1Line18_PriorState[0]",
-    "Pt1Line18_RecentState[0]",
     "P4Line7_State[0]",
-    "P4Line8_State[0]",
     "P6Line8_State[0]",
 }
 
@@ -146,23 +150,13 @@ TEXT_FIELD_MAP: dict[str, tuple[str, ...]] = {
     "status_before_evading_service": ("Pt9Line86_Nationality[0]",),
 }
 
-DATE_QUESTION_IDS = {
-    "beneficiary_date_of_birth",
-    "beneficiary_passport_expiration",
-    "beneficiary_visa_issued_on",
-    "beneficiary_last_arrival_date",
-    "beneficiary_status_expires_on",
-    "beneficiary_current_status_expires_on",
-    "beneficiary_address_since",
-    "i485_priority_date",
-    "parent1_date_of_birth",
-    "parent2_date_of_birth",
-    "petitioner_date_of_birth",
-    "marriage_date",
-}
+DATE_QUESTION_IDS = {question["id"] for question in all_i485_questions() if question["answer_type"] == "date"}
 
-A_NUMBER_QUESTION_IDS = {"beneficiary_a_number", "petitioner_a_number"}
-PHONE_QUESTION_IDS = {"beneficiary_phone", "beneficiary_mobile_phone"}
+# The country box of each address that must be outside the United States, and the boxes that show the address was given.
+FOREIGN_COUNTRY_FIELDS = {
+    "Pt1Line18_RecentCountry[0]": ("Part 1, Item 18", ("Pt1Line18_RecentStreetName[0]", "Pt1Line18_RecentCity[0]")),
+    "P4Line8_Country[0]": ("Part 4, Item 8", ("P4Line8_StreetName[0]", "P4Line8_City[0]")),
+}
 
 CHECKBOX_FIELD_MAP: dict[str, dict[Any, tuple[str, str]]] = {
     "beneficiary_used_other_dob": {True: ("Pt1Line3_YN[0]", "/Y"), False: ("Pt1Line3_YN[1]", "/N")},
@@ -256,6 +250,13 @@ CHECKBOX_FIELD_MAP: dict[str, dict[Any, tuple[str, str]]] = {
     },
     "spouse_us_military": {False: ("Pt5Line2_YNNA[0]", "/N"), True: ("Pt5Line2_YNNA[1]", "/Y")},
     "current_spouse_applying_with_beneficiary": {False: ("Pt6Line11_YN[0]", "/N"), True: ("Pt6Line11_YN[1]", "/Y")},
+    "beneficiary_race": {
+        "asian": ("Pt7Line2_Race[0]", "/AS"),
+        "white": ("Pt7Line2_Race[1]", "/WH"),
+        "black": ("Pt7Line2_Race[2]", "/BL"),
+        "american_indian": ("Pt7Line2_Race[3]", "/AI"),
+        "pacific_islander": ("Pt7Line2_Race[4]", "/HW"),
+    },
 }
 
 # Answers saved against the 01/20/25 edition that no longer have a field on the current form.
@@ -284,16 +285,6 @@ NON_PDF_CONTROL_QUESTIONS = {
     "interpreter_used",
     "preparer_used",
     "additional_information_needed",
-}
-
-MULTI_CHECKBOX_FIELD_MAP: dict[str, dict[Any, tuple[tuple[str, str], ...]]] = {
-    "beneficiary_race": {
-        "asian": (("Pt7Line2_Race[0]", "/AS"),),
-        "white": (("Pt7Line2_Race[1]", "/WH"),),
-        "black": (("Pt7Line2_Race[2]", "/BL"),),
-        "american_indian": (("Pt7Line2_Race[3]", "/AI"),),
-        "pacific_islander": (("Pt7Line2_Race[4]", "/HW"),),
-    }
 }
 
 AUTO_BOOLEAN_FIELD_MAP: dict[str, tuple[str, ...]] = {
@@ -591,23 +582,13 @@ def _digits(value: Any) -> str:
 
 
 def _as_pdf_value(question_id: str, value: Any) -> str:
-    if question_id == "beneficiary_class_of_admission":
+    if question_id in {"beneficiary_class_of_admission", "beneficiary_current_immigration_status"}:
         return _immigration_status_label(value)
-    if question_id == "beneficiary_current_immigration_status":
-        return _immigration_status_label(value)
-    if question_id in DATE_QUESTION_IDS:
-        return as_pdf_date(value)
-    if question_id == "beneficiary_ssn":
-        return _digits(value)[:9]
-    if question_id in A_NUMBER_QUESTION_IDS:
-        return _digits(value)
-    if question_id in PHONE_QUESTION_IDS:
-        digits = _digits(value)
-        return digits[1:] if len(digits) == 11 and digits.startswith("1") else digits
+    number = number_for_pdf(question_id, value)
+    if number is not None:
+        return number
     if isinstance(value, bool):
         return "Yes" if value else "No"
-    if isinstance(value, (int, float)):
-        return str(value)
     return str(value).strip()
 
 
@@ -660,9 +641,7 @@ def _parse_pdf_date(value: Any) -> datetime | None:
     return None
 
 
-def _is_us_address_for_inference(value: Any) -> bool:
-    if not isinstance(value, dict):
-        return False
+def _is_us_address_for_inference(value: dict[str, Any]) -> bool:
     country = value.get("country")
     if value_is_answered(country):
         return is_us_country(country)
@@ -722,7 +701,6 @@ def _add_prior_address_fields(
     text_values: dict[str, str],
     checkbox_values: dict[str, str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
     raw = answers.get("beneficiary_prior_address_history")
     if not isinstance(raw, list) or not raw or not isinstance(raw[0], dict):
@@ -730,40 +708,32 @@ def _add_prior_address_fields(
     answered = [entry for entry in raw if isinstance(entry, dict) and entry_has_content(entry)]
     if not answered:
         return
-    entries = [normalized_address_for_pdf(entry) for entry in answered if entry_has_content(without_notes(entry))]
-    address = entries[0] if entries else {}
-    mapped_fields: list[str] = []
-    field_map = {
-        "in_care_of": "Pt1Line18_PriorInCareOfName[0]",
-        "line1": "Pt1Line18_PriorStreetName[0]",
-        "city": "Pt1Line18_PriorCity[0]",
-        "state": "Pt1Line18_PriorState[0]",
-        "zip": "Pt1Line18_PriorZipCode[0]",
-        "province": "Pt1Line18_PriorProvince[0]",
-        "postal_code": "Pt1Line18_PriorPostalCode[0]",
-        "country": "Pt1Line18_PriorCountry[0]",
-        "from": "Pt1Line18_PriorDateFrom[0]",
-        "to": "Pt1Line18PriorDateTo[0]",
-    }
-    for source_key, field_name in field_map.items():
-        value = address.get(source_key)
-        if value_is_answered(value):
-            text_values[field_name] = _as_pdf_field_value(field_name=field_name, source_key=source_key, value=value)
-            mapped_fields.append(field_name)
-    before = set(text_values) | set(checkbox_values)
-    add_unit_fields(
+    entries = [entry for entry in answered if entry_has_content(without_notes(entry))]
+    mapped_fields = _add_address_fields(
+        value=entries[0] if entries else {},
         text_values=text_values,
         checkbox_values=checkbox_values,
-        value=address.get("line2"),
-        apt_field="Pt1Line18_PriorAddress_Unit[0]",
-        ste_field="Pt1Line18_PriorAddress_Unit[1]",
-        flr_field="Pt1Line18_PriorAddress_Unit[2]",
-        number_field="Pt1Line18_PriorAddress_Number[0]",
+        field_map={
+            "in_care_of": "Pt1Line18_PriorInCareOfName[0]",
+            "line1": "Pt1Line18_PriorStreetName[0]",
+            "city": "Pt1Line18_PriorCity[0]",
+            "state": "Pt1Line18_PriorState[0]",
+            "zip": "Pt1Line18_PriorZipCode[0]",
+            "province": "Pt1Line18_PriorProvince[0]",
+            "postal_code": "Pt1Line18_PriorPostalCode[0]",
+            "country": "Pt1Line18_PriorCountry[0]",
+            "from": "Pt1Line18_PriorDateFrom[0]",
+            "to": "Pt1Line18PriorDateTo[0]",
+        },
+        unit_fields=(
+            "Pt1Line18_PriorAddress_Unit[0]",
+            "Pt1Line18_PriorAddress_Unit[1]",
+            "Pt1Line18_PriorAddress_Unit[2]",
+            "Pt1Line18_PriorAddress_Number[0]",
+        ),
     )
-    after = set(text_values) | set(checkbox_values)
-    mapped_fields.extend(sorted(after - before))
     continuation_lines = [
-        _address_continuation_text(entry, entry_index) for entry_index, entry in enumerate(entries[1:], start=2)
+        address_continuation_text(entry, entry_index) for entry_index, entry in enumerate(entries[1:], start=2)
     ]
     continuation_lines.extend(
         f"Prior address note: {str(entry['notes']).strip()}" for entry in answered if value_is_answered(entry.get("notes"))
@@ -777,7 +747,6 @@ def _add_prior_address_fields(
             text_values=text_values, page_number="4", part_number="1", item_number="18", text=continuation_text
         )
     )
-    mapped_question_ids.add("beneficiary_prior_address_history")
     mapped_questions.append(
         {
             "question_id": "beneficiary_prior_address_history",
@@ -791,19 +760,6 @@ def _list_entries(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
     return [entry for entry in value if isinstance(entry, dict) and value_is_answered(entry)]
-
-
-def _address_continuation_text(entry: dict[str, Any], entry_index: int) -> str:
-    # One run of text per address: a field per line would fill a whole Part 14 box with one address.
-    entry = normalized_address_for_pdf(entry)
-    address_keys = ("line1", "line2", "city", "state", "province", "zip", "postal_code", "country")
-    address = ", ".join(str(entry[key]).strip() for key in address_keys if value_is_answered(entry.get(key)))
-    dates = [
-        f"{label} {as_pdf_date(entry[key])}"
-        for label, key in (("from", "from"), ("to", "to"))
-        if value_is_answered(entry.get(key))
-    ]
-    return f"Prior address {entry_index}: {address}" + (f"; {' '.join(dates)}" if dates else "")
 
 
 def _add_part14_continuation(
@@ -875,16 +831,6 @@ def _employment_field_value(field_name: str, source_key: str, value: Any) -> str
     return _as_pdf_field_value(field_name=field_name, source_key=source_key, value=value)
 
 
-def _employment_entries_from_value(value: Any) -> list[dict[str, Any]]:
-    if isinstance(value, list):
-        return [entry for entry in value if isinstance(entry, dict) and value_is_answered(entry)]
-    if isinstance(value, dict) and value_is_answered(value):
-        return [value]
-    if value_is_answered(value):
-        return [{"name": value}]
-    return []
-
-
 def _add_employment_entry_fields(
     *,
     entry: dict[str, Any],
@@ -892,10 +838,9 @@ def _add_employment_entry_fields(
     checkbox_values: dict[str, str],
     field_map: dict[str, str],
     unit_fields: tuple[str, str, str, str],
-    fallback_country: Any = None,
     force_foreign: bool = False,
 ) -> list[str]:
-    entry = normalized_address_for_pdf(entry, fallback_country=fallback_country, force_foreign=force_foreign)
+    entry = normalized_address_for_pdf(entry, force_foreign=force_foreign)
     mapped_fields: list[str] = []
     for source_key, field_name in field_map.items():
         value = entry.get(source_key)
@@ -921,7 +866,6 @@ def _add_foreign_employer_fields(
     checkbox_values: dict[str, str],
     foreign_entry: dict[str, Any] | None,
     mapped_fields: list[str],
-    mapped_question_ids: set[str],
     mapped_questions: list[dict[str, Any]],
     overflow_fits: bool,
     text_values: dict[str, str],
@@ -937,8 +881,6 @@ def _add_foreign_employer_fields(
                     "occupation": "Pt4Line8_Occupation[0]",
                     "line1": "P4Line8_StreetName[0]",
                     "city": "P4Line8_City[0]",
-                    "state": "P4Line8_State[0]",
-                    "zip": "P4Line8_ZipCode[0]",
                     "province": "P4Line8_Province[0]",
                     "postal_code": "P4Line8_PostalCode[0]",
                     "country": "P4Line8_Country[0]",
@@ -947,12 +889,10 @@ def _add_foreign_employer_fields(
                     "financial_support": "Part4Line8_StreetName[0]",
                 },
                 unit_fields=("P4Line8_Unit[0]", "P4Line8_Unit[1]", "P4Line8_Unit[2]", "P4Line8_Number[0]"),
-                fallback_country=answers.get("beneficiary_country_of_birth") or answers.get("beneficiary_country_of_citizenship"),
                 force_foreign=True,
             )
         )
         if value_is_answered(answers.get("beneficiary_foreign_employer_or_school")) and overflow_fits:
-            mapped_question_ids.add("beneficiary_foreign_employer_or_school")
             mapped_questions.append(
                 {
                     "question_id": "beneficiary_foreign_employer_or_school",
@@ -981,7 +921,6 @@ def _add_employment_history_fields(
     text_values: dict[str, str],
     checkbox_values: dict[str, str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
     all_entries = _list_entries(answers.get("beneficiary_employment_history"))
     # An entry that is only free text from before the list was structured has no row, so it continues in Part 14.
@@ -1018,18 +957,22 @@ def _add_employment_history_fields(
         for entry in all_entries
         if not any(entry is placed for placed in placed_entries) or value_is_answered(entry.get("notes"))
     ]
-    foreign_answer = _employment_entries_from_value(answers.get("beneficiary_foreign_employer_or_school"))
-    overflow_entries.extend(entry for entry in foreign_answer if value_is_answered(entry.get("notes")))
+    foreign_answer = employment_entries_from_value(answers.get("beneficiary_foreign_employer_or_school"))
+    foreign_entry = outside_entry or next(iter(foreign_answer), None)
+    foreign_overflow = [
+        entry
+        for entry in foreign_answer
+        if (entry is not foreign_entry or value_is_answered(entry.get("notes"))) and not entry_is_repeated(entry, all_entries)
+    ]
+    overflow_entries.extend(foreign_overflow)
     overflow_text = "\n".join(employment_continuation_line(entry) for entry in overflow_entries)
     overflow_fits = _part14_has_room(text_values, overflow_text)
 
-    foreign_entry = outside_entry or next(iter(foreign_answer), None)
     _add_foreign_employer_fields(
         answers=answers,
         checkbox_values=checkbox_values,
         foreign_entry=foreign_entry,
         mapped_fields=mapped_fields,
-        mapped_question_ids=mapped_question_ids,
         mapped_questions=mapped_questions,
         overflow_fits=overflow_fits,
         text_values=text_values,
@@ -1041,14 +984,13 @@ def _add_employment_history_fields(
                 text_values=text_values,
                 page_number="8",
                 part_number="4",
-                item_number="7",
+                item_number="7-8" if foreign_overflow else "7",
                 text=overflow_text,
             )
         )
 
     # Left unmapped when it does not fit, so the review screen reports the jobs that did not make it onto the form.
     if all_entries and overflow_fits:
-        mapped_question_ids.add("beneficiary_employment_history")
         mapped_questions.append(
             {
                 "question_id": "beneficiary_employment_history",
@@ -1056,23 +998,6 @@ def _add_employment_history_fields(
                 "pdf_fields": sorted(set(mapped_fields)),
             }
         )
-
-
-def _split_name(value: Any) -> tuple[str, str, str]:
-    text = str(value or "").strip()
-    # "Family, Given Middle" keeps multi-word family names, such as "Gil Ochoa, Luz Marina", together.
-    if "," in text:
-        family_name, _, rest = text.partition(",")
-        given_parts = rest.split()
-        return " ".join(family_name.split()), given_parts[0] if given_parts else "", " ".join(given_parts[1:])
-    parts = text.split()
-    if not parts:
-        return "", "", ""
-    if len(parts) == 1:
-        return parts[0], "", ""
-    if len(parts) == 2:
-        return parts[1], parts[0], ""
-    return parts[-1], parts[0], " ".join(parts[1:-1])
 
 
 def _add_name_at_birth_fields(
@@ -1083,24 +1008,30 @@ def _add_name_at_birth_fields(
     family_field: str,
     given_field: str,
     middle_field: str,
+    page_number: str,
+    item_number: str,
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
     value = answers.get(question_id)
     if not value_is_answered(value):
         return
-    family_name, given_name, middle_name = _split_name(value)
-    text_values[family_field] = family_name
-    text_values[given_field] = given_name
-    text_values[middle_field] = middle_name
-    mapped_question_ids.add(question_id)
-    mapped_questions.append(
-        {
-            "question_id": question_id,
-            "label": QUESTION_BY_ID[question_id]["label"],
-            "pdf_fields": [family_field, given_field, middle_field],
-        }
-    )
+    name = split_family_first_name(str(value))
+    if name:
+        text_values.update(zip((family_field, given_field, middle_field), name, strict=True))
+        fields = [family_field, given_field, middle_field]
+    else:
+        whole_name = f"Name at birth: {str(value).strip()}"
+        # Left unmapped when Part 14 is full, so the review screen reports the name.
+        if not _part14_has_room(text_values, whole_name):
+            return
+        text_values[family_field] = SEE_PART14
+        fields = [
+            family_field,
+            *_add_part14_continuation(
+                text_values=text_values, page_number=page_number, part_number="5", item_number=item_number, text=whole_name
+            ),
+        ]
+    _record_mapped_question(question_id=question_id, fields=fields, mapped_questions=mapped_questions)
 
 
 def _add_address_fields(
@@ -1109,36 +1040,30 @@ def _add_address_fields(
     text_values: dict[str, str],
     checkbox_values: dict[str, str],
     field_map: dict[str, str],
-    unit_fields: tuple[str, str, str, str] | None = None,
-    fallback_country: Any = None,
+    unit_fields: tuple[str, str, str, str],
     force_foreign: bool = False,
 ) -> list[str]:
     if not isinstance(value, dict):
         return []
-    value = normalized_address_for_pdf(
-        value,
-        fallback_country=fallback_country,
-        force_foreign=force_foreign,
-    )
+    value = normalized_address_for_pdf(value, force_foreign=force_foreign)
     mapped_fields = []
     for source_key, field_name in field_map.items():
         raw_value = value.get(source_key)
         if value_is_answered(raw_value):
             text_values[field_name] = _as_pdf_field_value(field_name=field_name, source_key=source_key, value=raw_value)
             mapped_fields.append(field_name)
-    if unit_fields:
-        before = set(text_values) | set(checkbox_values)
-        add_unit_fields(
-            text_values=text_values,
-            checkbox_values=checkbox_values,
-            value=value.get("line2"),
-            apt_field=unit_fields[0],
-            ste_field=unit_fields[1],
-            flr_field=unit_fields[2],
-            number_field=unit_fields[3],
-        )
-        after = set(text_values) | set(checkbox_values)
-        mapped_fields.extend(sorted(after - before))
+    before = set(text_values) | set(checkbox_values)
+    add_unit_fields(
+        text_values=text_values,
+        checkbox_values=checkbox_values,
+        value=value.get("line2"),
+        apt_field=unit_fields[0],
+        ste_field=unit_fields[1],
+        flr_field=unit_fields[2],
+        number_field=unit_fields[3],
+    )
+    after = set(text_values) | set(checkbox_values)
+    mapped_fields.extend(sorted(after - before))
     return mapped_fields
 
 
@@ -1154,9 +1079,7 @@ def _record_mapped_question(
     question_id: str,
     fields: list[str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
-    mapped_question_ids.add(question_id)
     mapped_questions.append(
         {
             "question_id": question_id,
@@ -1229,7 +1152,6 @@ def _add_entry_list_fields(
     text_values: dict[str, str],
     checkbox_values: dict[str, str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
     for mapping in ENTRY_LIST_MAPPINGS:
         entries = _entries_for_mapping(answers.get(mapping.question_id))
@@ -1290,7 +1212,6 @@ def _add_entry_list_fields(
             question_id=mapping.question_id,
             fields=fields,
             mapped_questions=mapped_questions,
-            mapped_question_ids=mapped_question_ids,
         )
 
 
@@ -1299,7 +1220,6 @@ def _add_criminal_explanations(
     answers: dict[str, Any],
     text_values: dict[str, str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
     explanation = str(answers.get("criminal_explanations") or "").strip()
     if explanation and _part14_has_room(text_values, explanation):
@@ -1309,7 +1229,6 @@ def _add_criminal_explanations(
                 text_values=text_values, page_number="15", part_number="9", item_number="22-41", text=explanation
             ),
             mapped_questions=mapped_questions,
-            mapped_question_ids=mapped_question_ids,
         )
 
 
@@ -1332,7 +1251,6 @@ def _add_public_charge_fields(
     answers: dict[str, Any],
     text_values: dict[str, str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
 ) -> None:
     # Answers that do not fit stay unmapped so the review screen reports them instead of dropping them.
     family_status = _family_status_text(answers)
@@ -1356,7 +1274,6 @@ def _add_public_charge_fields(
                         question_id=question_id,
                         fields=[FAMILY_STATUS_FIELD, *continuation],
                         mapped_questions=mapped_questions,
-                        mapped_question_ids=mapped_question_ids,
                     )
 
     raw_skills = str(answers.get("certifications_licenses_skills") or "")
@@ -1380,7 +1297,6 @@ def _add_public_charge_fields(
                 question_id="certifications_licenses_skills",
                 fields=fields,
                 mapped_questions=mapped_questions,
-                mapped_question_ids=mapped_question_ids,
             )
 
     all_benefits = _list_entries(answers.get("means_tested_benefit_history"))
@@ -1426,7 +1342,6 @@ def _add_public_charge_fields(
                 question_id="means_tested_benefit_history",
                 fields=fields,
                 mapped_questions=mapped_questions,
-                mapped_question_ids=mapped_question_ids,
             )
 
 
@@ -1434,7 +1349,6 @@ def _add_arrival_fields(
     *,
     answers: dict[str, Any],
     checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
     mapped_questions: list[dict[str, Any]],
     text_values: dict[str, str],
 ) -> None:
@@ -1448,25 +1362,19 @@ def _add_arrival_fields(
     arrival_text_field = {
         "admitted": "Pt1Line11_Admitted[0]",
         "paroled": "Pt1Line11_Paroled[0]",
-        "other": "Pt1Line11_Other[0]",
     }.get(arrival_type)
     if arrival_checkbox:
         field_name, appearance = arrival_checkbox
         checkbox_values[field_name] = appearance
         selected_fields = [field_name]
-        if arrival_text_field:
-            arrival_status = (
-                answers.get("beneficiary_current_immigration_status")
-                or answers.get("beneficiary_class_of_admission")
-                or {
-                    "admitted": "Inspected and admitted",
-                    "paroled": "Inspected and paroled",
-                    "other": "Other",
-                }[str(arrival_type)]
-            )
-            text_values[arrival_text_field] = _immigration_status_label(arrival_status)
+        if arrival_type != "without_admission":
+            # The form asks for the status at entry, which the current status may no longer match.
+            entry_status = _immigration_status_label(answers.get("beneficiary_class_of_admission"))
+            # Left unmapped without one, so the review screen reports the blank text. Lucy has no answer that explains "other".
+            if not entry_status or not arrival_text_field:
+                return
+            text_values[arrival_text_field] = entry_status
             selected_fields.append(arrival_text_field)
-        mapped_question_ids.add("beneficiary_last_arrival_type")
         mapped_questions.append(
             {
                 "question_id": "beneficiary_last_arrival_type",
@@ -1479,20 +1387,17 @@ def _add_arrival_fields(
 def _add_weight_fields(
     *,
     answers: dict[str, Any],
-    mapped_question_ids: set[str],
     mapped_questions: list[dict[str, Any]],
     text_values: dict[str, str],
 ) -> None:
-    weight = answers.get("beneficiary_weight_pounds")
-    if value_is_answered(weight):
-        digits = str(weight).zfill(3)[-3:]
+    digits = weight_digits(answers.get("beneficiary_weight_pounds"))
+    if digits:
         for field_name, digit in zip(
             ("Pt7Line4_Weight1[0]", "Pt7Line4_Weight2[0]", "Pt7Line4_Weight3[0]"),
             digits,
             strict=True,
         ):
             text_values[field_name] = digit
-        mapped_question_ids.add("beneficiary_weight_pounds")
         mapped_questions.append(
             {
                 "question_id": "beneficiary_weight_pounds",
@@ -1502,19 +1407,11 @@ def _add_weight_fields(
         )
 
 
-def _add_petitioner_address_fields(
-    *,
-    answers: dict[str, Any],
-    checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
-    mapped_questions: list[dict[str, Any]],
-    text_values: dict[str, str],
-) -> None:
-    petitioner_fields = _add_address_fields(
-        value=answers.get("petitioner_current_address"),
-        text_values=text_values,
-        checkbox_values=checkbox_values,
-        field_map={
+# Each address question's boxes, its unit boxes, and whether the address must be outside the United States.
+ADDRESS_FIELD_MAPPINGS: tuple[tuple[str, dict[str, str], tuple[str, str, str, str], bool], ...] = (
+    (
+        "petitioner_current_address",
+        {
             "line1": "Part6Line8_StreetName[0]",
             "city": "P6Line8_City[0]",
             "state": "P6Line8_State[0]",
@@ -1523,163 +1420,68 @@ def _add_petitioner_address_fields(
             "postal_code": "P6Line8_PostalCode[0]",
             "country": "P6Line8_Country[0]",
         },
-        unit_fields=("P6Line8_Unit[0]", "P6Line8_Unit[1]", "P6Line8_Unit[2]", "P6Line8_Number[0]"),
-    )
-    if petitioner_fields:
-        mapped_question_ids.add("petitioner_current_address")
-        mapped_questions.append(
-            {
-                "question_id": "petitioner_current_address",
-                "label": QUESTION_BY_ID["petitioner_current_address"]["label"],
-                "pdf_fields": petitioner_fields,
-            }
-        )
-
-
-def _add_mailing_address_fields(
-    *,
-    answers: dict[str, Any],
-    checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
-    mapped_questions: list[dict[str, Any]],
-    text_values: dict[str, str],
-) -> None:
-    mailing_fields = _add_address_fields(
-        value=answers.get("beneficiary_mailing_address"),
-        text_values=text_values,
-        checkbox_values=checkbox_values,
-        field_map={
+        ("P6Line8_Unit[0]", "P6Line8_Unit[1]", "P6Line8_Unit[2]", "P6Line8_Number[0]"),
+        False,
+    ),
+    (
+        "beneficiary_mailing_address",
+        {
             "in_care_of": "Pt1Line18_CurrentInCareOfName[0]",
             "line1": "Pt1Line18_CurrentStreetNumberName[0]",
             "city": "Pt1Line18_CurrentCityOrTown[0]",
             "state": "Pt1Line18_CurrentState[0]",
             "zip": "Pt1Line18_CurrentZipCode[0]",
         },
-        unit_fields=("Pt1Line18_CurrentUnit[0]", "Pt1Line18_CurrentUnit[1]", "Pt1Line18_CurrentUnit[2]", "Pt1Line18_CurrentAptSteFlrNumber[0]"),
-    )
-    if mailing_fields:
-        mapped_question_ids.add("beneficiary_mailing_address")
-        mapped_questions.append(
-            {
-                "question_id": "beneficiary_mailing_address",
-                "label": QUESTION_BY_ID["beneficiary_mailing_address"]["label"],
-                "pdf_fields": mailing_fields,
-            }
-        )
-
-
-def _add_recent_foreign_address_fields(
-    *,
-    answers: dict[str, Any],
-    checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
-    mapped_questions: list[dict[str, Any]],
-    text_values: dict[str, str],
-) -> None:
-    recent_foreign_fields = _add_address_fields(
-        value=answers.get("beneficiary_recent_foreign_address"),
-        text_values=text_values,
-        checkbox_values=checkbox_values,
-        field_map={
+        ("Pt1Line18_CurrentUnit[0]", "Pt1Line18_CurrentUnit[1]", "Pt1Line18_CurrentUnit[2]", "Pt1Line18_CurrentAptSteFlrNumber[0]"),
+        False,
+    ),
+    (
+        "beneficiary_recent_foreign_address",
+        {
             "line1": "Pt1Line18_RecentStreetName[0]",
             "city": "Pt1Line18_RecentCity[0]",
-            "state": "Pt1Line18_RecentState[0]",
-            "zip": "Pt1Line18_RecentZipCode[0]",
             "province": "Pt1Line18_RecentProvince[0]",
             "postal_code": "Pt1Line18_RecentPostalCode[0]",
             "country": "Pt1Line18_RecentCountry[0]",
             "from": "Pt1Line18_RecentDateFrom[0]",
             "to": "Pt1Line18_RecentDateTo[0]",
         },
-        unit_fields=("Pt1Line18_RecentUnit[0]", "Pt1Line18_RecentUnit[1]", "Pt1Line18_RecentUnit[2]", "Pt1Line18_RecentNumber[0]"),
-        fallback_country=answers.get("beneficiary_country_of_birth") or answers.get("beneficiary_country_of_citizenship"),
-        force_foreign=True,
-    )
-    if recent_foreign_fields:
-        mapped_question_ids.add("beneficiary_recent_foreign_address")
-        mapped_questions.append(
-            {
-                "question_id": "beneficiary_recent_foreign_address",
-                "label": QUESTION_BY_ID["beneficiary_recent_foreign_address"]["label"],
-                "pdf_fields": recent_foreign_fields,
-            }
-        )
+        ("Pt1Line18_RecentUnit[0]", "Pt1Line18_RecentUnit[1]", "Pt1Line18_RecentUnit[2]", "Pt1Line18_RecentNumber[0]"),
+        True,
+    ),
+)
 
 
-def _add_special_fields(
+def _add_address_question_fields(
     *,
     answers: dict[str, Any],
-    text_values: dict[str, str],
     checkbox_values: dict[str, str],
     mapped_questions: list[dict[str, Any]],
-    mapped_question_ids: set[str],
+    text_values: dict[str, str],
 ) -> None:
-    _add_arrival_fields(
-        answers=answers,
-        checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
-        mapped_questions=mapped_questions,
-        text_values=text_values,
-    )
-
-    _add_weight_fields(
-        answers=answers,
-        mapped_question_ids=mapped_question_ids,
-        mapped_questions=mapped_questions,
-        text_values=text_values,
-    )
-
-    _add_petitioner_address_fields(
-        answers=answers,
-        checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
-        mapped_questions=mapped_questions,
-        text_values=text_values,
-    )
-
-    _add_mailing_address_fields(
-        answers=answers,
-        checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
-        mapped_questions=mapped_questions,
-        text_values=text_values,
-    )
-
-    _add_recent_foreign_address_fields(
-        answers=answers,
-        checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
-        mapped_questions=mapped_questions,
-        text_values=text_values,
-    )
-
-    _add_name_at_birth_fields(
-        answers=answers,
-        text_values=text_values,
-        question_id="parent1_name_at_birth",
-        family_field="Pt5Line2_FamilyName[0]",
-        given_field="Pt5Line2_GivenName[0]",
-        middle_field="Pt5Line2_MiddleName[0]",
-        mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
-    )
-    _add_name_at_birth_fields(
-        answers=answers,
-        text_values=text_values,
-        question_id="parent2_name_at_birth",
-        family_field="Pt5Line7_FamilyName[0]",
-        given_field="Pt5Line7_GivenName[0]",
-        middle_field="Pt5Line7_MiddleName[0]",
-        mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
-    )
+    for question_id, field_map, unit_fields, force_foreign in ADDRESS_FIELD_MAPPINGS:
+        fields = _add_address_fields(
+            value=answers.get(question_id),
+            text_values=text_values,
+            checkbox_values=checkbox_values,
+            field_map=field_map,
+            unit_fields=unit_fields,
+            force_foreign=force_foreign,
+        )
+        if fields:
+            mapped_questions.append(
+                {
+                    "question_id": question_id,
+                    "label": QUESTION_BY_ID[question_id]["label"],
+                    "pdf_fields": fields,
+                }
+            )
 
 
 def _add_mapped_question_fields(
     *,
     button_choices: Any,
     checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
     mapped_questions: list[dict[str, Any]],
     normalized_answers: dict[str, Any],
     text_values: dict[str, str],
@@ -1688,9 +1490,10 @@ def _add_mapped_question_fields(
         value = normalized_answers.get(question_id)
         if not value_is_answered(value):
             continue
-        for field_name in field_names:
-            text_values[field_name] = _as_pdf_field_value(field_name=field_name, source_key=question_id, value=value)
-        mapped_question_ids.add(question_id)
+        pdf_values = {name: _as_pdf_field_value(field_name=name, source_key=question_id, value=value) for name in field_names}
+        if not all(pdf_values.values()):
+            continue
+        text_values.update(pdf_values)
         mapped_questions.append(
             {
                 "question_id": question_id,
@@ -1703,37 +1506,16 @@ def _add_mapped_question_fields(
         value = normalized_answers.get(question_id)
         if not value_is_answered(value):
             continue
-        selected = choices.get(value)
-        if not selected:
-            continue
-        field_name, appearance = selected
-        checkbox_values[field_name] = appearance
-        mapped_question_ids.add(question_id)
-        mapped_questions.append(
-            {
-                "question_id": question_id,
-                "label": QUESTION_BY_ID.get(question_id, {}).get("label", question_id),
-                "pdf_fields": [field_name],
-            }
-        )
-
-    for question_id, choices in MULTI_CHECKBOX_FIELD_MAP.items():
-        value = normalized_answers.get(question_id)
-        if not value_is_answered(value):
-            continue
-        selected_values = value if isinstance(value, list) else [value]
-        selected_fields: list[str] = []
-        for selected_value in selected_values:
-            for field_name, appearance in choices.get(selected_value, ()):
-                checkbox_values[field_name] = appearance
-                selected_fields.append(field_name)
-        if selected_fields:
-            mapped_question_ids.add(question_id)
+        # Only race can have several boxes checked.
+        selected_values = value if question_id == "beneficiary_race" and isinstance(value, list) else [value]
+        selected = [choices[selected_value] for selected_value in selected_values if selected_value in choices]
+        checkbox_values.update(selected)
+        if selected:
             mapped_questions.append(
                 {
                     "question_id": question_id,
                     "label": QUESTION_BY_ID.get(question_id, {}).get("label", question_id),
-                    "pdf_fields": selected_fields,
+                    "pdf_fields": [field_name for field_name, _appearance in selected],
                 }
             )
 
@@ -1750,7 +1532,6 @@ def _add_mapped_question_fields(
             checkbox_values[field_name] = appearance
             selected_fields.append(field_name)
         if selected_fields:
-            mapped_question_ids.add(question_id)
             mapped_questions.append(
                 {
                     "question_id": question_id,
@@ -1763,7 +1544,6 @@ def _add_mapped_question_fields(
 def _add_current_address_unit_fields(
     *,
     checkbox_values: dict[str, str],
-    mapped_question_ids: set[str],
     mapped_questions: list[dict[str, Any]],
     normalized_answers: dict[str, Any],
     text_values: dict[str, str],
@@ -1778,7 +1558,6 @@ def _add_current_address_unit_fields(
         number_field="Pt1Line18US_AptSteFlrNumber[0]",
     )
     if value_is_answered(normalized_answers.get("beneficiary_current_address_line2")):
-        mapped_question_ids.add("beneficiary_current_address_line2")
         mapped_questions.append(
             {
                 "question_id": "beneficiary_current_address_line2",
@@ -1818,14 +1597,12 @@ def build_i485_pdf_field_payload(
     text_values: dict[str, str] = {}
     checkbox_values: dict[str, str] = {}
     mapped_questions: list[dict[str, Any]] = []
-    mapped_question_ids: set[str] = set()
 
     normalized_answers = _normalized_answers_for_pdf(answers)
 
     _add_mapped_question_fields(
         button_choices=button_choices,
         checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
         mapped_questions=mapped_questions,
         normalized_answers=normalized_answers,
         text_values=text_values,
@@ -1833,7 +1610,6 @@ def build_i485_pdf_field_payload(
 
     _add_current_address_unit_fields(
         checkbox_values=checkbox_values,
-        mapped_question_ids=mapped_question_ids,
         mapped_questions=mapped_questions,
         normalized_answers=normalized_answers,
         text_values=text_values,
@@ -1844,7 +1620,6 @@ def build_i485_pdf_field_payload(
         text_values=text_values,
         checkbox_values=checkbox_values,
         mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
     )
 
     _add_employment_history_fields(
@@ -1852,7 +1627,6 @@ def build_i485_pdf_field_payload(
         text_values=text_values,
         checkbox_values=checkbox_values,
         mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
     )
 
     _add_entry_list_fields(
@@ -1860,35 +1634,64 @@ def build_i485_pdf_field_payload(
         text_values=text_values,
         checkbox_values=checkbox_values,
         mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
     )
 
     _add_criminal_explanations(
         answers=normalized_answers,
         text_values=text_values,
         mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
     )
 
     _add_public_charge_fields(
         answers=normalized_answers,
         text_values=text_values,
         mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
     )
 
-    _add_special_fields(
+    _add_arrival_fields(
         answers=normalized_answers,
-        text_values=text_values,
         checkbox_values=checkbox_values,
         mapped_questions=mapped_questions,
-        mapped_question_ids=mapped_question_ids,
+        text_values=text_values,
     )
 
-    available = available_fields or set()
-    filled_fields = set(text_values) | set(checkbox_values)
-    missing_template_fields = sorted(filled_fields - available) if available else []
+    _add_weight_fields(
+        answers=normalized_answers,
+        mapped_questions=mapped_questions,
+        text_values=text_values,
+    )
 
+    _add_address_question_fields(
+        answers=normalized_answers,
+        checkbox_values=checkbox_values,
+        mapped_questions=mapped_questions,
+        text_values=text_values,
+    )
+
+    _add_name_at_birth_fields(
+        answers=normalized_answers,
+        text_values=text_values,
+        question_id="parent1_name_at_birth",
+        family_field="Pt5Line2_FamilyName[0]",
+        given_field="Pt5Line2_GivenName[0]",
+        middle_field="Pt5Line2_MiddleName[0]",
+        page_number="9",
+        item_number="2",
+        mapped_questions=mapped_questions,
+    )
+    _add_name_at_birth_fields(
+        answers=normalized_answers,
+        text_values=text_values,
+        question_id="parent2_name_at_birth",
+        family_field="Pt5Line7_FamilyName[0]",
+        given_field="Pt5Line7_GivenName[0]",
+        middle_field="Pt5Line7_MiddleName[0]",
+        page_number="10",
+        item_number="6",
+        mapped_questions=mapped_questions,
+    )
+
+    mapped_question_ids = {entry["question_id"] for entry in mapped_questions}
     unmapped_answered_questions = _unmapped_answered_questions(answers=answers, mapped_question_ids=mapped_question_ids)
 
     return I485PdfFieldPayload(
@@ -1896,7 +1699,7 @@ def build_i485_pdf_field_payload(
         checkbox_values=checkbox_values,
         mapped_questions=mapped_questions,
         unmapped_answered_questions=unmapped_answered_questions,
-        missing_template_fields=missing_template_fields,
+        missing_template_fields=sorted({*text_values, *checkbox_values} - available_fields) if available_fields else [],
     )
 
 
@@ -2007,6 +1810,11 @@ def generate_i485_pdf_from_answers(
         warnings.append("Some answered questionnaire fields do not yet have explicit PDF field mappings.")
     if payload.missing_template_fields:
         warnings.append("Some mapped PDF fields were not present in the selected template.")
+    warnings.extend(
+        f"The country of the address outside the United States in {item} was left blank because it was not answered."
+        for country_field, (item, address_fields) in FOREIGN_COUNTRY_FIELDS.items()
+        if country_field not in payload.text_values and any(name in payload.text_values for name in address_fields)
+    )
     warnings.extend(field_length_warning(reader, payload.text_values))
     warnings.extend(unprintable_character_warning(writer))
     overflowing = overlong_field_names(reader, payload.text_values)

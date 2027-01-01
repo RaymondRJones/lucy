@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.content.admission_classes import PRESCREEN_STATUS_TEXT
 from app.models.entities import CaseRecord, IntakeResponse, MarriageRecord, PersonRecord, utcnow
-from app.services.case_facts import decimal_number, enrich_case_fact_aliases, value_is_answered, whole_number
+from app.services.case_facts import (
+    ADDRESS_PREFIXES,
+    MAILING_SAME_KEY,
+    address_keys,
+    decimal_number,
+    enrich_case_fact_aliases,
+    merge_case_facts,
+    value_is_answered,
+    whole_number,
+)
 from app.services.rules.case_facts import CaseFactsContext, CaseFactsRuleEngine
 
 REQUIRED_FIELDS = {
@@ -55,22 +65,89 @@ def normalize_country(value: Any) -> str | None:
     return raw.upper()
 
 
+def timestamp_sort_key(value: datetime) -> float:
+    """Returns a sortable time. The database returns UTC times without a time zone."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.timestamp()
+
+
+def _merge_steps(steps: list[IntakeResponse]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for step in sorted(steps, key=lambda item: timestamp_sort_key(item.updated_at)):
+        merge_case_facts(merged, step.payload)
+    return enrich_case_fact_aliases(merged)
+
+
+def _derive_first_marriage(merged: dict[str, Any]) -> None:
+    # An explicit answer always stands, and one spouse's count alone cannot say it is the first for both.
+    if value_is_answered(merged.get("first_marriage_for_both")):
+        return
+    counts = [whole_number(merged.get(key)) for key in ("petitioner_marriage_count", "beneficiary_marriage_count")]
+    if any(count is not None and count > 1 for count in counts):
+        merged["first_marriage_for_both"] = False
+    elif counts == [1, 1]:
+        merged["first_marriage_for_both"] = True
+
+
 def merge_intake_state(steps: list[IntakeResponse]) -> dict[str, Any]:
     """Returns intake answers from saved steps, with later saves winning."""
-    merged: dict[str, Any] = {}
-    for step in sorted(steps, key=lambda item: item.updated_at.timestamp()):
-        merged.update(step.payload)
-    merged = enrich_case_fact_aliases(merged)
-    if "beneficiary_country_of_birth" in merged:
-        merged["beneficiary_country_of_birth"] = country_name(merged["beneficiary_country_of_birth"])
+    merged = _merge_steps(steps)
+    _derive_first_marriage(merged)
+    for key in ("beneficiary_country_of_birth", "petitioner_country_of_birth"):
+        if key in merged:
+            merged[key] = country_name(merged[key])
+    status = merged.get("beneficiary_current_immigration_status")
+    if isinstance(status, str):
+        merged["beneficiary_current_immigration_status"] = PRESCREEN_STATUS_TEXT.get(status, status)
     if "country_of_focus" in merged:
         merged["country_of_focus"] = normalize_country(merged["country_of_focus"])
     return merged
 
 
+def _with_separated_facts(session: Session, step: IntakeResponse) -> IntakeResponse:
+    """Returns a form's facts as they are projected now, for a step saved when some facts shared one name.
+
+    Forms I-765 and I-131 saved their mailing address as the current one. Form I-485 saved Item 57 as the I-864 household
+    size, one spouse's marriage count as both spouses' first marriage, and left out its mailing address.
+    """
+    from app.services.form_ingestion import build_form_intake_projection, get_form_state
+    from app.services.i485 import build_i485_intake_projection, get_i485_state
+
+    payload = step.payload
+    has_mailing = value_is_answered(payload.get("beneficiary_mailing_address_line1"))
+    if step.step_key == "i485_projection":
+        if not (
+            "household_size" in payload
+            or "first_marriage_for_both" in payload
+            or (payload.get(MAILING_SAME_KEY) is False and not has_mailing)
+        ):
+            return step
+        current = build_i485_intake_projection(get_i485_state(session, step.case_id)["answers"])
+    elif step.step_key in {"i765_projection", "i131_projection"}:
+        if has_mailing or not value_is_answered(payload.get("beneficiary_current_address_line1")):
+            return step
+        form_key = step.step_key.removesuffix("_projection")
+        current = build_form_intake_projection(form_key, get_form_state(session, step.case_id, form_key)["answers"])
+        # Unless the form says the addresses differ, the one it saved is both.
+        if current.get(MAILING_SAME_KEY) is not False:
+            return step
+    else:
+        return step
+    added = {"public_charge_household_size", *address_keys("beneficiary_mailing")}
+    return IntakeResponse(
+        id=step.id,
+        case_id=step.case_id,
+        step_key=step.step_key,
+        payload={key: value for key, value in current.items() if key in payload or key in added},
+        created_at=step.created_at,
+        updated_at=step.updated_at,
+    )
+
+
 def get_case_steps(session: Session, case_id: UUID) -> list[IntakeResponse]:
     """Returns a case's saved intake steps."""
-    return list(
+    steps = list(
         session.exec(
             select(IntakeResponse)
             .where(
@@ -81,6 +158,7 @@ def get_case_steps(session: Session, case_id: UUID) -> list[IntakeResponse]:
             .order_by(IntakeResponse.updated_at.asc())
         )
     )
+    return [_with_separated_facts(session, step) for step in steps]
 
 
 def get_merged_case_intake(session: Session, case_id: UUID) -> dict[str, Any]:
@@ -146,9 +224,10 @@ def check_case_values(values: dict[str, Any]) -> None:
 
     Imported documents skip this check; the projection leaves out values it cannot read.
     """
-    household_size = values.get("household_size")
-    if value_is_answered(household_size) and (whole_number(household_size) or 0) < 1:
-        raise ValueError("Household size must be a whole number of 1 or more.")
+    for key in ("household_size", "public_charge_household_size"):
+        household_size = values.get(key)
+        if value_is_answered(household_size) and (whole_number(household_size) or 0) < 1:
+            raise ValueError("Household size must be a whole number of 1 or more.")
     annual_income = values.get("annual_income")
     if value_is_answered(annual_income) and decimal_number(annual_income) is None:
         raise ValueError("Annual income must be a number.")
@@ -231,3 +310,47 @@ def upsert_intake_step(session: Session, case_id: UUID, step_key: str, payload: 
     merged = get_merged_case_intake(session, case_id)
     apply_case_projection(session, case_id, merged)
     return step
+
+
+def save_form_projection(
+    session: Session,
+    case_id: UUID,
+    step_key: str,
+    projection: dict[str, Any],
+    previous: dict[str, Any],
+    *,
+    imported: bool = False,
+) -> None:
+    """Saves the case facts a form implies, without undoing a later correction made elsewhere.
+
+    Args:
+        session: The database session.
+        case_id: The case the form belongs to.
+        step_key: The form's projection step.
+        projection: The facts the form's answers imply now.
+        previous: The facts they implied before this save. A fact that did not change is not a new correction.
+        imported: Whether the new answers were filled in automatically. They then never replace another answer.
+    """
+    steps = get_case_steps(session, case_id)
+    own = next((step for step in steps if step.step_key == step_key), None)
+    others = [step for step in steps if step is not own]
+    other_facts = _merge_steps(others)
+    later_facts = (
+        _merge_steps([step for step in others if timestamp_sort_key(step.updated_at) > timestamp_sort_key(own.updated_at)])
+        if own
+        else {}
+    )
+
+    def keeps(key: str) -> bool:
+        if not imported and previous.get(key) != projection[key]:
+            return True
+        return not value_is_answered((later_facts if own and key in own.payload else other_facts).get(key))
+
+    kept = {key for key in projection if keeps(key)}
+    for prefix in ADDRESS_PREFIXES:
+        street_key = f"{prefix}_address_line1"
+        if street_key in projection:
+            # An address is kept or dropped whole, so its parts never join another form's street.
+            parts = address_keys(prefix) & projection.keys()
+            kept = kept | parts if street_key in kept else kept - parts
+    upsert_intake_step(session, case_id, step_key, {key: value for key, value in projection.items() if key in kept})

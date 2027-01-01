@@ -1,8 +1,6 @@
 .DS_Store
 .env
 .env.*
-!.env.example
-!.env.*.example
 .next
 .next-test
 playwright-report
@@ -10,14 +8,11 @@ test-results
 .venv
 .venv*/
 node_modules
-dist
-coverage
 *.tsbuildinfo
 __pycache__
 *.pyc
 *.egg-info
 .pytest_cache
-.mypy_cache
 
 # Local PII and user-provided evidence. Keep these on disk only.
 MARRIAGE_EVIDENCE/
@@ -36,4 +31,4 @@ storage/uploads/*
 # Avoid accidentally adding personal PDFs outside approved public fixtures/templates.
 *.pdf
 !blank-immigration-documents/*.pdf
-!docs/postman/fixtures/*.pdf
+!apps/web/e2e/sample-upload.pdf

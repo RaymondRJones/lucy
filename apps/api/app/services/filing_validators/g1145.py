@@ -112,8 +112,6 @@ def _check_g1145_contact_details(
 
 
 class G1145FilingValidator:
-    form_code = "form_g1145"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = get_merged_case_intake(session, case_id)
         template_fields, template_error = inspect_template_fields(template_path)
@@ -123,11 +121,11 @@ class G1145FilingValidator:
             issues.append(template_unavailable_issue("form_g1145", "G-1145", template_error))
 
         name_source = "g1145" if any(value_is_answered(merged.get(f"g1145_{part}")) for part in ("first_name", "middle_name", "last_name")) else "beneficiary"
-        last_name = merged.get(f"{name_source}_last_name") or merged.get("beneficiary_last_name") or merged.get("petitioner_last_name")
-        first_name = merged.get(f"{name_source}_first_name") or merged.get("beneficiary_first_name") or merged.get("petitioner_first_name")
+        last_name = merged.get(f"{name_source}_last_name") or merged.get("beneficiary_last_name")
+        first_name = merged.get(f"{name_source}_first_name") or merged.get("beneficiary_first_name")
         middle_name = merged.get(f"{name_source}_middle_name") or merged.get("beneficiary_middle_name")
-        email = merged.get("g1145_email") or merged.get("beneficiary_email") or merged.get("petitioner_email")
-        phone = merged.get("g1145_mobile_phone") or merged.get("beneficiary_phone") or merged.get("petitioner_phone")
+        email = merged.get("g1145_email") or merged.get("beneficiary_email")
+        phone = merged.get("g1145_mobile_phone") or merged.get("beneficiary_mobile_phone") or merged.get("beneficiary_phone")
 
         _check_g1145_contact_details(
             email=email,

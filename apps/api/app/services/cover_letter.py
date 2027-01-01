@@ -7,6 +7,7 @@ from datetime import date
 from pathlib import Path
 from textwrap import wrap
 from typing import Any
+from unicodedata import normalize
 from uuid import UUID
 
 from pypdf import PdfWriter
@@ -25,6 +26,8 @@ SECTION_TITLES = {
 
 SIGNATURE_LINE = "X________________________________"
 PENDING_I130_STATUSES = {"pending", "filed"}
+# The PDF name for this encoding is WinAnsi. It covers accented Latin letters.
+FONT_ENCODING = "cp1252"
 
 
 @dataclass(frozen=True)
@@ -34,8 +37,7 @@ class GeneratedCoverLetter:
 
 
 def _clean_text(value: Any, fallback: str = "") -> str:
-    text = str(value or "").strip()
-    return text if text else fallback
+    return str(value or "").strip() or fallback
 
 
 def _person_name(values: dict[str, Any], role: str) -> str:
@@ -96,33 +98,18 @@ def _structured_address_lines(values: dict[str, Any], role: str, address_kind: s
 
 
 def _applicant_address_lines(values: dict[str, Any]) -> list[str]:
-    for address_kind in ["mailing", "current"]:
-        lines = _structured_address_lines(values, "beneficiary", address_kind)
-        if lines:
-            return lines
-    return ["[Your Address]", "[City, State ZIP]"]
+    if values.get("beneficiary_mailing_same_as_physical") is False:
+        lines = _structured_address_lines(values, "beneficiary", "mailing")
+        return lines or ["[Your Mailing Address]", "[City, State ZIP]"]
+    return _structured_address_lines(values, "beneficiary", "current") or ["[Your Address]", "[City, State ZIP]"]
 
 
-def _lockbox_address_lines(address_lines: list[str] | None) -> list[str]:
-    if address_lines:
-        return address_lines
-    return ["[Lockbox Address - depends on your filing location]"]
-
-
-def _escape_pdf_text(text: str) -> str:
-    ascii_text = text.encode("ascii", "replace").decode("ascii")
-    return ascii_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+def escape_pdf_text(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
 def _wrapped(lines: list[str], width: int = 92) -> list[str]:
-    output: list[str] = []
-    for line in lines:
-        if not line:
-            output.append("")
-            continue
-        chunks = wrap(line, width=width, subsequent_indent="  ")
-        output.extend(chunks or [""])
-    return output
+    return [chunk for line in lines for chunk in wrap(line, width=width, subsequent_indent="  ") or [""]]
 
 
 def _page_chunks(lines: list[str], lines_per_page: int = 47) -> list[list[str]]:
@@ -178,7 +165,7 @@ def _add_text_page(writer: PdfWriter, lines: list[str], font_refs: dict[str, Any
             font_name = "/F2" if _is_bold_line(line) else "/F1"
             commands.append(f"{font_name} 10 Tf")
             commands.append(f"1 0 0 1 {_text_x(line)} {y_position} Tm")
-            commands.append(f"({_escape_pdf_text(line)}) Tj")
+            commands.append(f"({escape_pdf_text(line)}) Tj")
         y_position -= 14
         if _draw_rule_after(line):
             commands.extend(
@@ -196,8 +183,46 @@ def _add_text_page(writer: PdfWriter, lines: list[str], font_refs: dict[str, Any
             y_position -= 8
     commands.append("ET")
     stream = DecodedStreamObject()
-    stream.set_data("\n".join(commands).encode("ascii"))
+    stream.set_data("\n".join(commands).encode(FONT_ENCODING, "replace"))
     page[NameObject("/Contents")] = writer._add_object(stream)
+
+
+def _font(name: str) -> DictionaryObject:
+    return DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject(name),
+            NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+        }
+    )
+
+
+def _write_text_pdf(lines: list[str], output_path: Path) -> list[str]:
+    """Writes lines of text as a PDF and returns the lines the font cannot print in full."""
+    # Joins an accent typed as a separate character to its letter, because the font has only the joined form.
+    lines = [normalize("NFC", line) for line in lines]
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    writer = PdfWriter()
+    font_refs = {
+        "regular": writer._add_object(_font("/Helvetica")),
+        "bold": writer._add_object(_font("/Helvetica-Bold")),
+    }
+    for page_lines in _page_chunks(lines):
+        _add_text_page(writer, page_lines, font_refs)
+    with output_path.open("wb") as handle:
+        writer.write(handle)
+    return [line.strip() for line in lines if line.encode(FONT_ENCODING, "replace").decode(FONT_ENCODING) != line]
+
+
+def _unprintable_warning(page_name: str, lines: list[str]) -> list[str]:
+    if not lines:
+        return []
+    return [
+        f"{page_name}: the font cannot print some characters, which show as a question mark, in these lines: "
+        + "; ".join(dict.fromkeys(lines))
+        + ". Correct them by hand, or save the answers with the Latin spelling on the passport."
+    ]
 
 
 def _section_lines(sections: list[dict[str, Any]]) -> list[str]:
@@ -250,7 +275,7 @@ def build_cover_letter_lines(
         _formatted_date(generated_date),
         "",
         "U.S. Citizenship and Immigration Services",
-        *_lockbox_address_lines(lockbox_address_lines),
+        *(lockbox_address_lines or ["[Lockbox Address - depends on your filing location]"]),
         "",
         (
             "RE: Concurrent Forms I-130 and I-485 (Marriage-Based)"
@@ -297,39 +322,15 @@ def generate_cover_letter_pdf(
     lockbox_address_lines: list[str] | None = None,
 ) -> GeneratedCoverLetter:
     """Writes a packet's cover letter."""
-    output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"{case_id}-cover-letter.pdf"
-    writer = PdfWriter()
-    font_refs = {
-        "regular": writer._add_object(
-            DictionaryObject(
-                {
-                    NameObject("/Type"): NameObject("/Font"),
-                    NameObject("/Subtype"): NameObject("/Type1"),
-                    NameObject("/BaseFont"): NameObject("/Helvetica"),
-                }
-            )
-        ),
-        "bold": writer._add_object(
-            DictionaryObject(
-                {
-                    NameObject("/Type"): NameObject("/Font"),
-                    NameObject("/Subtype"): NameObject("/Type1"),
-                    NameObject("/BaseFont"): NameObject("/Helvetica-Bold"),
-                }
-            )
-        ),
-    }
-    for page_lines in _page_chunks(
+    unprintable = _write_text_pdf(
         build_cover_letter_lines(
             values=values,
             sections=sections,
             lockbox_address_lines=lockbox_address_lines,
-        )
-    ):
-        _add_text_page(writer, page_lines, font_refs)
-    with output_path.open("wb") as handle:
-        writer.write(handle)
+        ),
+        output_path,
+    )
     return GeneratedCoverLetter(
         output_path=output_path,
         warnings=[
@@ -338,6 +339,7 @@ def generate_cover_letter_pdf(
                 if str(values.get("i130_filing_status") or "").strip().lower() in {"not_filed", "none"}
                 else "Cover letter: confirm the Form I-130 status and receipt number, and hand-sign if you use the draft."
             ),
+            *_unprintable_warning("Cover letter", unprintable),
         ],
     )
 
@@ -391,33 +393,10 @@ def generate_section_index_pdf(
     output_dir: Path,
 ) -> GeneratedCoverLetter:
     """Writes a section index page."""
-    output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"{case_id}-{_slug(section_label)}-index.pdf"
-    writer = PdfWriter()
-    font_refs = {
-        "regular": writer._add_object(
-            DictionaryObject(
-                {
-                    NameObject("/Type"): NameObject("/Font"),
-                    NameObject("/Subtype"): NameObject("/Type1"),
-                    NameObject("/BaseFont"): NameObject("/Helvetica"),
-                }
-            )
-        ),
-        "bold": writer._add_object(
-            DictionaryObject(
-                {
-                    NameObject("/Type"): NameObject("/Font"),
-                    NameObject("/Subtype"): NameObject("/Type1"),
-                    NameObject("/BaseFont"): NameObject("/Helvetica-Bold"),
-                }
-            )
-        ),
-    }
-    for page_lines in _page_chunks(
-        build_section_index_lines(section_label=section_label, purpose=purpose, items=items)
-    ):
-        _add_text_page(writer, page_lines, font_refs)
-    with output_path.open("wb") as handle:
-        writer.write(handle)
-    return GeneratedCoverLetter(output_path=output_path, warnings=[])
+    unprintable = _write_text_pdf(
+        build_section_index_lines(section_label=section_label, purpose=purpose, items=items), output_path
+    )
+    return GeneratedCoverLetter(
+        output_path=output_path, warnings=_unprintable_warning(f"{section_label} index page", unprintable)
+    )

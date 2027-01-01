@@ -9,8 +9,24 @@ LEGAL_ENTRY_TO_ARRIVAL_TYPE = {
     "visa_admitted": "admitted",
     "esta_vwp": "admitted",
     "paroled": "paroled",
-    "visa_esta_parole": "admitted",
 }
+# The mailing answers include whether that address is also the physical one.
+MAILING_SAME_KEY = "beneficiary_mailing_same_as_physical"
+ADDRESS_PREFIXES = ("beneficiary_current", "beneficiary_mailing", "petitioner_current", "petitioner_physical")
+ADDRESS_PART_SUFFIXES = (
+    "address_line1",
+    "address_line2",
+    "city",
+    "address_city",
+    "state",
+    "address_state",
+    "zip",
+    "postal_code",
+    "address_postal_code",
+    "province",
+    "country",
+    "address_country",
+)
 
 
 def value_is_answered(value: Any) -> bool:
@@ -56,28 +72,34 @@ def whole_number(value: Any) -> int | None:
     return int(number) if number is not None and number.is_integer() else None
 
 
-def _copy_first(values: dict[str, Any], target: str, *sources: str) -> None:
-    if value_is_answered(values.get(target)):
-        return
-    for source in sources:
-        value = values.get(source)
-        if value_is_answered(value):
-            values[target] = value
-            return
+def valid_positive_integer(value: Any) -> bool:
+    """Returns whether a value is a whole number above zero, with no other text."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value > 0
+    if isinstance(value, str):
+        return value.strip().isdigit() and int(value.strip()) > 0
+    return False
+
+
+def _copy_if_blank(values: dict[str, Any], target: str, source: str) -> None:
+    if not value_is_answered(values.get(target)) and value_is_answered(values.get(source)):
+        values[target] = values[source]
 
 
 def _mirror_pair(values: dict[str, Any], first: str, second: str) -> None:
-    _copy_first(values, first, second)
-    _copy_first(values, second, first)
+    _copy_if_blank(values, first, second)
+    _copy_if_blank(values, second, first)
 
 
 def _compose_current_address(values: dict[str, Any]) -> None:
     parts = [
         values.get("beneficiary_current_address_line1"),
         values.get("beneficiary_current_address_line2"),
-        values.get("beneficiary_current_city") or values.get("beneficiary_current_address_city"),
-        values.get("beneficiary_current_state") or values.get("beneficiary_current_address_state"),
-        values.get("beneficiary_current_zip") or values.get("beneficiary_current_address_postal_code"),
+        values.get("beneficiary_current_city"),
+        values.get("beneficiary_current_state"),
+        values.get("beneficiary_current_zip"),
     ]
     if not value_is_answered(values.get("beneficiary_current_address")) and any(value_is_answered(part) for part in parts):
         values["beneficiary_current_address"] = ", ".join(
@@ -86,21 +108,76 @@ def _compose_current_address(values: dict[str, Any]) -> None:
 
 
 def _copy_physical_to_mailing(values: dict[str, Any]) -> None:
-    if values.get("beneficiary_mailing_same_as_physical") is not True:
+    if values.get(MAILING_SAME_KEY) is not True:
         return
-    for target, sources in {
-        "beneficiary_mailing_address_line1": ("beneficiary_current_address_line1",),
-        "beneficiary_mailing_address_line2": ("beneficiary_current_address_line2",),
-        "beneficiary_mailing_city": ("beneficiary_current_city", "beneficiary_current_address_city"),
-        "beneficiary_mailing_state": ("beneficiary_current_state", "beneficiary_current_address_state"),
-        "beneficiary_mailing_zip": ("beneficiary_current_zip", "beneficiary_current_address_postal_code"),
-    }.items():
-        _copy_first(values, target, *sources)
+    mailing_street = values.get("beneficiary_mailing_address_line1")
+    if value_is_answered(mailing_street) and not same_street(mailing_street, values.get("beneficiary_current_address_line1")):
+        return
+    for suffix in ("address_line1", "address_line2", "city", "state", "zip", "country"):
+        _copy_if_blank(values, f"beneficiary_mailing_{suffix}", f"beneficiary_current_{suffix}")
 
 
 def same_street(first: Any, second: Any) -> bool:
     """Whether two street lines name the same street, ignoring case and spacing."""
     return " ".join(str(first or "").lower().split()) == " ".join(str(second or "").lower().split())
+
+
+def address_keys(prefix: str) -> set[str]:
+    """Returns the case facts that describe one address."""
+    keys = {f"{prefix}_{suffix}" for suffix in ADDRESS_PART_SUFFIXES}
+    if prefix == "beneficiary_current":
+        keys.add("beneficiary_current_address")
+    if prefix == "beneficiary_mailing":
+        keys |= {"beneficiary_mailing_in_care_of", MAILING_SAME_KEY}
+    return keys
+
+
+def merge_case_facts(facts: dict[str, Any], newer: dict[str, Any]) -> None:
+    """Updates facts with newer ones, dropping what is left of an address the newer facts replace.
+
+    Otherwise a new street without a unit would keep the old address's apartment number.
+    """
+    replaced: set[str] = set()
+    for prefix in ADDRESS_PREFIXES:
+        street_key = f"{prefix}_address_line1"
+        old_street, new_street = facts.get(street_key), newer.get(street_key)
+        if not value_is_answered(old_street) or not value_is_answered(new_street) or same_street(old_street, new_street):
+            continue
+        replaced |= address_keys(prefix)
+        # A mailing address said to be the physical one moves with it.
+        if prefix == "beneficiary_current" and facts.get(MAILING_SAME_KEY) is True:
+            replaced |= address_keys("beneficiary_mailing") - {MAILING_SAME_KEY}
+    for key in replaced:
+        facts.pop(key, None)
+    facts.update(newer)
+
+
+ANSWER_PART_SUFFIXES = ("_address_line2", "_city", "_state", "_zip", "_province", "_postal_code", "_country")
+
+
+def _address_prefix(question_id: str) -> str | None:
+    for suffix in ANSWER_PART_SUFFIXES:
+        if question_id.endswith(suffix):
+            return question_id.removesuffix(suffix)
+    return None
+
+
+def proposals_for_blank_answers(proposals: list[dict[str, Any]], answers: dict[str, Any]) -> list[dict[str, Any]]:
+    """Proposals for unanswered questions, minus the rest of an address the form already has a street for.
+
+    Case facts can merge two addresses under one name, such as the I-485's physical address and the I-130's
+    mailing address, so a saved PO Box would otherwise take the apartment number of the physical address.
+    """
+    kept = []
+    for proposal in proposals:
+        question_id = proposal["question_id"]
+        if value_is_answered(answers.get(question_id)):
+            continue
+        prefix = _address_prefix(question_id)
+        if prefix and value_is_answered(answers.get(f"{prefix}_address_line1")):
+            continue
+        kept.append(proposal)
+    return kept
 
 
 def _copy_address_object(values: dict[str, Any], source: str, prefix: str) -> None:
@@ -124,10 +201,47 @@ def _copy_address_object(values: dict[str, Any], source: str, prefix: str) -> No
         for source_key in source_keys:
             value = address.get(source_key)
             if value_is_answered(value):
-                _copy_first(values, f"{prefix}_{target_suffix}", source_key)
                 if not value_is_answered(values.get(f"{prefix}_{target_suffix}")):
                     values[f"{prefix}_{target_suffix}"] = value
                 break
+
+
+def _compose_petitioner_address(values: dict[str, Any]) -> None:
+    # The flat petitioner_current_* facts are a mailing address, so they name the home only when the two are the same.
+    if value_is_answered(values.get("petitioner_current_address")):
+        return
+    prefix = "petitioner_physical"
+    if not value_is_answered(values.get("petitioner_physical_address_line1")):
+        if values.get("petitioner_mailing_same_as_physical") is not True:
+            return
+        prefix = "petitioner_current"
+    address = {
+        key: values[f"{prefix}_{suffix}"]
+        for key, suffix in (
+            ("line1", "address_line1"),
+            ("line2", "address_line2"),
+            ("city", "city"),
+            ("state", "state"),
+            ("zip", "zip"),
+            ("province", "province"),
+            ("postal_code", "postal_code"),
+            ("country", "country"),
+        )
+        if value_is_answered(values.get(f"{prefix}_{suffix}"))
+    }
+    if "line1" in address:
+        values["petitioner_current_address"] = address
+
+
+def _carry_old_marriage_place(values: dict[str, Any]) -> None:
+    """Reads the prescreen's earlier marriage place answers, which no form used."""
+    _copy_if_blank(values, "marriage_place_city", "marriage_city")
+    place = values.get("marriage_state_country")
+    if isinstance(place, str) and place.count(",") == 1:
+        state, country = (part.strip() for part in place.split(","))
+        for target, part in (("marriage_place_state", state), ("marriage_place_country", country)):
+            if part and not value_is_answered(values.get(target)):
+                values[target] = part
 
 
 def _split_arrival_place(values: dict[str, Any]) -> None:
@@ -163,7 +277,8 @@ def _derive_happy_path_fields(values: dict[str, Any]) -> None:
             values["beneficiary_last_arrival_type"] = "without_admission"
 
     arrival_type = values.get("beneficiary_last_arrival_type")
-    if arrival_type in {"admitted", "paroled"}:
+    # The earlier combined choice "visa_esta_parole" says the entry was legal, not which kind it was.
+    if arrival_type in {"admitted", "paroled"} or last_entry_type == "visa_esta_parole":
         if not value_is_answered(values.get("beneficiary_entered_us_legally")):
             values["beneficiary_entered_us_legally"] = True
     elif arrival_type == "without_admission":
@@ -195,7 +310,7 @@ def _derive_happy_path_fields(values: dict[str, Any]) -> None:
             ("petitioner_spouse1_first_name", "beneficiary_first_name"),
             ("petitioner_spouse1_middle_name", "beneficiary_middle_name"),
         ):
-            _copy_first(values, target, source)
+            _copy_if_blank(values, target, source)
     if values.get("first_marriage_for_both") is True:
         if not value_is_answered(values.get("beneficiary_marriage_count")):
             values["beneficiary_marriage_count"] = 1
@@ -256,7 +371,10 @@ def enrich_case_fact_aliases(values: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(values)
 
     _copy_address_object(enriched, "beneficiary_current_address", "beneficiary_current")
-    _copy_address_object(enriched, "petitioner_current_address", "petitioner_current")
+    if enriched.get("petitioner_mailing_same_as_physical") is not False:
+        _copy_address_object(enriched, "petitioner_current_address", "petitioner_current")
+    _compose_petitioner_address(enriched)
+    _carry_old_marriage_place(enriched)
 
     for first, second in (
         ("beneficiary_current_city", "beneficiary_current_address_city"),

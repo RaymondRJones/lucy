@@ -50,14 +50,14 @@ def delete_payment_files(case_id: UUID) -> tuple[int, list[str]]:
         How many files were deleted, and the paths of any that could not be.
     """
     generated = settings.generated_dir
-    paths = [path for form in ("g-1450", "g-1650") for path in generated.glob(f"{case_id}-*-{form}.pdf")]
+    paths = [path for form in ("g-1450", "g-1650") for path in generated.glob(f"{case_id}-*{form}.pdf")]
     packet = generated / f"{case_id}-full-packet.pdf"
     manifest = generated / f"{case_id}-full-packet-manifest.json"
     if packet.exists() and _packet_has_payment(manifest):
         # The manifest says the packet holds payment details, so it goes only after the packet does.
         kept = remove_files([*paths, packet])
         deleted = len(paths) + 1 - len(kept)
-        if str(packet) not in kept:
+        if str(packet) not in kept and manifest.exists():
             kept_manifest = remove_files([manifest])
             deleted += 1 - len(kept_manifest)
             kept.extend(kept_manifest)

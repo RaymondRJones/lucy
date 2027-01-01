@@ -25,7 +25,7 @@ export default function LegalDisclaimerPage() {
           </p>
           <p className="mt-3">
             Talk to an immigration attorney or accredited representative about unlawful entry, criminal history, prior denials,
-            removal history, identity inconsistencies, complex finances, or any fact pattern they do not
+            removal history, identity inconsistencies, complex finances, or anything you do not
             fully understand.
           </p>
         </PublicCard>

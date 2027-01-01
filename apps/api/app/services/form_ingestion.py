@@ -7,16 +7,27 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
-from app.content.admission_classes import normalize_class_of_admission
+from app.content.admission_classes import UNSPECIFIC_STATUS_ANSWERS, normalize_class_of_admission
 from app.content.supplemental_forms import (
     all_supplemental_form_questions,
     get_supplemental_form_config,
+    i765_current_status,
 )
 from app.models.entities import IntakeResponse, utcnow
-from app.services.case_facts import enrich_case_fact_aliases, value_is_answered
+from app.services.case_facts import (
+    MAILING_SAME_KEY,
+    address_keys,
+    enrich_case_fact_aliases,
+    merge_case_facts,
+    proposals_for_blank_answers,
+    same_street,
+    valid_positive_integer,
+    value_is_answered,
+)
 from app.services.i131 import OTHER_NAME_BIRTH_DATES_ID, other_name_birth_date_message, unanswered_follow_ups
-from app.services.i485 import build_i485_intake_projection, get_i485_state
-from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, upsert_intake_step
+from app.services.i485 import build_i485_intake_projection, get_i485_state, risk_matches
+from app.services.intake import apply_case_projection, check_case_values, get_merged_case_intake, save_form_projection
+from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state
 from app.services.rules.questionnaire import QuestionnaireEvaluationConfig, QuestionnaireRuleEngine
 
 FORM_STEP_PREFIX = "form_ingestion:"
@@ -99,6 +110,9 @@ def merge_form_answers(steps: list[IntakeResponse]) -> dict[str, Any]:
                     for question_id, value in payload_answers.items()
                 }
             )
+    # Form I-864 once asked only about the latest tax year. A No there also answers all three years, but a Yes does not.
+    if answers.pop("i864_filed_recent_tax_return", None) is False:
+        answers.setdefault("i864_filed_three_recent_tax_returns", False)
     return answers
 
 
@@ -120,40 +134,6 @@ def merge_form_manual_flags(steps: list[IntakeResponse]) -> dict[str, Any]:
         if isinstance(payload_flags, dict):
             manual_flags.update({question_id: value for question_id, value in payload_flags.items() if value})
     return manual_flags
-
-
-def _address_value(value: Any, key: str) -> Any:
-    if not isinstance(value, dict):
-        return None
-    return value.get(key)
-
-
-ADDRESS_PART_SUFFIXES = ("_address_line2", "_city", "_state", "_zip", "_province", "_postal_code", "_country")
-
-
-def _address_prefix(question_id: str) -> str | None:
-    for suffix in ADDRESS_PART_SUFFIXES:
-        if question_id.endswith(suffix):
-            return question_id.removesuffix(suffix)
-    return None
-
-
-def proposals_for_blank_answers(proposals: list[dict[str, Any]], answers: dict[str, Any]) -> list[dict[str, Any]]:
-    """Proposals for unanswered questions, minus the rest of an address the form already has a street for.
-
-    Case facts can merge two addresses under one name, such as the I-485's physical address and the I-130's
-    mailing address, so a saved PO Box would otherwise take the apartment number of the physical address.
-    """
-    kept = []
-    for proposal in proposals:
-        question_id = proposal["question_id"]
-        if value_is_answered(answers.get(question_id)):
-            continue
-        prefix = _address_prefix(question_id)
-        if prefix and value_is_answered(answers.get(f"{prefix}_address_line1")):
-            continue
-        kept.append(proposal)
-    return kept
 
 
 def _proposal_from_case_data(
@@ -195,6 +175,61 @@ def _other_names_as_lines(value: Any) -> Any:
     return "\n".join(line for line in lines if line)
 
 
+def _same_address(merged: dict[str, Any], first: str, second: str) -> bool:
+    return all(
+        same_street(merged.get(f"{first}_{part}"), merged.get(f"{second}_{part}")) for part in ("address_line1", "address_line2")
+    )
+
+
+def _with_applicant_addresses(merged: dict[str, Any]) -> dict[str, Any]:
+    """Returns the facts with the mailing address settled, and a physical one only when it is different."""
+    merged = dict(merged)
+    has_physical = value_is_answered(merged.get("beneficiary_current_address_line1"))
+    if merged.get(MAILING_SAME_KEY) is None and has_physical:
+        if value_is_answered(merged.get("beneficiary_mailing_address_line1")):
+            merged[MAILING_SAME_KEY] = _same_address(merged, "beneficiary_mailing", "beneficiary_current")
+        else:
+            # Cases that name one address have always used it for both.
+            merged[MAILING_SAME_KEY] = True
+            merged = enrich_case_fact_aliases(merged)
+    if merged.get(MAILING_SAME_KEY) is not False:
+        for key in address_keys("beneficiary_current"):
+            merged.pop(key, None)
+    return merged
+
+
+def _with_sponsor_addresses(merged: dict[str, Any]) -> dict[str, Any]:
+    """Returns the facts with the sponsor's home filled in from the I-485's spouse address, and the two compared."""
+    merged = dict(merged)
+    home = merged.get("petitioner_current_address")
+    if isinstance(home, dict) and not value_is_answered(merged.get("petitioner_physical_address_line1")):
+        for key, suffix in (
+            ("line1", "address_line1"),
+            ("line2", "address_line2"),
+            ("city", "city"),
+            ("state", "state"),
+            ("zip", "zip"),
+            ("country", "country"),
+        ):
+            merged[f"petitioner_physical_{suffix}"] = home.get(key)
+    if (
+        merged.get("petitioner_mailing_same_as_physical") is None
+        and value_is_answered(merged.get("petitioner_current_address_line1"))
+        and value_is_answered(merged.get("petitioner_physical_address_line1"))
+    ):
+        merged["petitioner_mailing_same_as_physical"] = _same_address(merged, "petitioner_current", "petitioner_physical")
+    return merged
+
+
+def _sponsor_lives_in_us(merged: dict[str, Any]) -> bool:
+    if not value_is_answered(merged.get("petitioner_physical_address_line1")):
+        return False
+    country = merged.get("petitioner_physical_country")
+    if value_is_answered(country):
+        return is_us_country(country)
+    return normalize_us_state(merged.get("petitioner_physical_state")) in US_STATE_CODES
+
+
 def _add_i765_proposals(
     *,
     merged: dict[str, Any],
@@ -215,30 +250,6 @@ def _add_i765_proposals(
             question_id="i765_eligibility_category",
             value="c9_pending_i485",
             source_field="standard_concurrent_i485_flow",
-        )
-        if proposal:
-            proposals.append(proposal)
-    for target, source in {
-        "beneficiary_mailing_address_line1": "beneficiary_current_address_line1",
-        "beneficiary_mailing_address_line2": "beneficiary_current_address_line2",
-        "beneficiary_mailing_city": "beneficiary_current_city",
-        "beneficiary_mailing_state": "beneficiary_current_state",
-        "beneficiary_mailing_zip": "beneficiary_current_zip",
-    }.items():
-        proposal = _proposal_from_case_data(
-            form_key=normalized_form_key,
-            question_id=target,
-            value=merged.get(source),
-            source_field=source,
-        )
-        if proposal:
-            proposals.append(proposal)
-    if merged.get("beneficiary_current_address_line1"):
-        proposal = _proposal_from_case_data(
-            form_key=normalized_form_key,
-            question_id="i765_physical_same_as_mailing",
-            value=True,
-            source_field="beneficiary_current_address_line1",
         )
         if proposal:
             proposals.append(proposal)
@@ -275,30 +286,6 @@ def _add_i131_proposals(
         )
         if proposal:
             proposals.append(proposal)
-    for target, source in {
-        "beneficiary_mailing_address_line1": "beneficiary_current_address_line1",
-        "beneficiary_mailing_address_line2": "beneficiary_current_address_line2",
-        "beneficiary_mailing_city": "beneficiary_current_city",
-        "beneficiary_mailing_state": "beneficiary_current_state",
-        "beneficiary_mailing_zip": "beneficiary_current_zip",
-    }.items():
-        proposal = _proposal_from_case_data(
-            form_key=normalized_form_key,
-            question_id=target,
-            value=merged.get(source),
-            source_field=source,
-        )
-        if proposal:
-            proposals.append(proposal)
-    if merged.get("beneficiary_current_address_line1"):
-        proposal = _proposal_from_case_data(
-            form_key=normalized_form_key,
-            question_id="i131_physical_same_as_mailing",
-            value=True,
-            source_field="beneficiary_current_address_line1",
-        )
-        if proposal:
-            proposals.append(proposal)
 
 
 def _add_i864_proposals(
@@ -316,56 +303,28 @@ def _add_i864_proposals(
         )
         if proposal:
             proposals.append(proposal)
-    petitioner_address = merged.get("petitioner_current_address")
-    for target, source_key in {
-        "petitioner_current_address_line1": "line1",
-        "petitioner_current_address_line2": "line2",
-        "petitioner_current_city": "city",
-        "petitioner_current_state": "state",
-        "petitioner_current_zip": "zip",
-    }.items():
-        proposal = _proposal_from_case_data(
-            form_key=normalized_form_key,
-            question_id=target,
-            value=_address_value(petitioner_address, source_key),
-            source_field=f"petitioner_current_address.{source_key}",
-        )
-        if proposal:
-            proposals.append(proposal)
-    if isinstance(petitioner_address, dict) and petitioner_address.get("line1"):
-        proposal = _proposal_from_case_data(
-            form_key=normalized_form_key,
-            question_id="i864_physical_same_as_mailing",
-            value=True,
-            source_field="petitioner_current_address.line1",
-        )
-        if proposal:
-            proposals.append(proposal)
-    if str(merged.get("petitioner_country_of_birth") or "").upper() == "US" or merged.get("petitioner_citizenship_status") == "us_citizen":
+    # Living at a U.S. address is what makes a citizen's domicile the United States. Anything else needs the sponsor.
+    if merged.get("petitioner_citizenship_status") == "us_citizen" and _sponsor_lives_in_us(merged):
         proposal = _proposal_from_case_data(
             form_key=normalized_form_key,
             question_id="petitioner_country_of_domicile",
             value="United States",
-            source_field="petitioner_citizenship_status",
+            source_field="petitioner_physical_country",
         )
         if proposal:
             proposals.append(proposal)
-    if merged.get("children_count") in {0, "0", None, ""}:
+    # Nothing in the case says who else the sponsor supports, so those counts are left for the sponsor.
+    if merged.get("has_children") is False:
         for question_id, value in {
             "i864_only_principal_immigrant": True,
             "i864_sponsoring_family_members": False,
             "i864_total_immigrants": 1,
-            "i864_sponsor_married_count": 0,
-            "i864_dependent_children_count": 0,
-            "i864_other_dependents_count": 0,
-            "i864_prior_sponsored_immigrants_count": 0,
-            "i864_household_members_combining_income_count": 0,
         }.items():
             proposal = _proposal_from_case_data(
                 form_key=normalized_form_key,
                 question_id=question_id,
                 value=value,
-                source_field="children_count",
+                source_field="has_children",
             )
             if proposal:
                 proposals.append(proposal)
@@ -450,6 +409,10 @@ def build_form_answer_proposals_from_case_data(form_key: str, merged: dict[str, 
     normalized_form_key = normalize_form_key(form_key)
     merged = enrich_case_fact_aliases(merged)
     proposals: list[dict[str, Any]] = []
+    if normalized_form_key in {"i765", "i131"}:
+        merged = _with_applicant_addresses(merged)
+    elif normalized_form_key == "i864":
+        merged = _with_sponsor_addresses(merged)
 
     for question in all_supplemental_form_questions(normalized_form_key):
         db_path = question.get("db_path")
@@ -457,6 +420,14 @@ def build_form_answer_proposals_from_case_data(form_key: str, merged: dict[str, 
             continue
         source_field = db_path.removeprefix("intake.")
         value = merged.get(source_field)
+        if (
+            source_field.startswith("petitioner_physical_")
+            and normalized_form_key == "i864"
+            and merged.get("petitioner_mailing_same_as_physical") is not False
+        ):
+            continue
+        if source_field == "beneficiary_current_immigration_status":
+            value = None if value in UNSPECIFIC_STATUS_ANSWERS else i765_current_status(value)
         if source_field == "beneficiary_other_names":
             value = _other_names_as_lines(value)
         proposal = _proposal_from_case_data(
@@ -525,6 +496,17 @@ def build_form_intake_projection(form_key: str, answers: dict[str, Any]) -> dict
         if value_is_answered(value):
             projection[field_name] = _normalize_form_answer(question_id, value)
 
+    if normalize_form_key(form_key) in {"i765", "i131"} and projection.get(MAILING_SAME_KEY) is not False:
+        # The form's physical lines only count when it says that address is different.
+        for suffix in ("address_line1", "address_line2", "city", "state", "zip", "country"):
+            projection.pop(f"beneficiary_current_{suffix}", None)
+            mailing = projection.get(f"beneficiary_mailing_{suffix}")
+            if projection.get(MAILING_SAME_KEY) is True and value_is_answered(mailing):
+                projection[f"beneficiary_current_{suffix}"] = mailing
+    if normalize_form_key(form_key) == "i864" and projection.get("petitioner_mailing_same_as_physical") is not False:
+        for key in address_keys("petitioner_physical"):
+            projection.pop(key, None)
+
     if normalize_form_key(form_key) == "i765":
         if answers.get("i765_eligibility_category") == "c9_pending_i485":
             projection["wants_i765"] = True
@@ -533,52 +515,29 @@ def build_form_intake_projection(form_key: str, answers: dict[str, Any]) -> dict
     if normalize_form_key(form_key) == "i131":
         if answers.get("i131_application_type") == "advanced_parole_i485_pending":
             projection["wants_i131"] = True
-    return enrich_case_fact_aliases(projection)
+    facts = enrich_case_fact_aliases(projection)
+    if "beneficiary_race" not in projection:
+        # Form I-131 takes one race, which must not replace the full list from Form I-485.
+        facts.pop("beneficiary_race", None)
+    return facts
 
 
 def _normalize_form_answer(question_id: str, value: Any) -> Any:
     if question_id == "beneficiary_class_of_admission":
-        raw = str(value or "").strip()
-        normalized_raw = raw.lower().replace("-", "").replace(" ", "")
-        if normalized_raw in {"parolee", "nostatus"}:
-            return raw.lower()
         return normalize_class_of_admission(value)
     if question_id == "i131_expected_trip_length" and isinstance(value, str) and value.strip().isdigit():
         return int(value.strip())
     return value
 
 
-def _valid_positive_integer(value: Any) -> bool:
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value > 0
-    if isinstance(value, str):
-        return value.strip().isdigit() and int(value.strip()) > 0
-    return False
-
-
 def _risk_matches(value: Any, risk_when: Any) -> bool:
-    if risk_when is None:
-        return False
-    if risk_when == "present":
-        return value_is_answered(value)
-    if risk_when == "not_1":
-        try:
-            return int(value) != 1
-        except (TypeError, ValueError):
-            return value_is_answered(value)
     if risk_when == "zero_or_less":
         try:
             return float(value) <= 0
         except (TypeError, ValueError):
             return False
-    if risk_when == "not_married":
-        return value_is_answered(value) and value != "married"
-    if risk_when == "not_us_citizen":
-        return value_is_answered(value) and value != "us_citizen"
     if risk_when == "not_united_states":
-        return value_is_answered(value) and str(value).strip().lower() not in {"us", "usa", "united states"}
+        return value_is_answered(value) and not is_us_country(value)
     if risk_when == "not_petitioner":
         return value_is_answered(value) and value != "petitioner"
     if risk_when == "replacement_or_renewal":
@@ -587,7 +546,7 @@ def _risk_matches(value: Any, risk_when: Any) -> bool:
         return value_is_answered(value) and value != "c9_pending_i485"
     if risk_when == "not_i485_advance_parole":
         return value_is_answered(value) and value != "advanced_parole_i485_pending"
-    return value == risk_when
+    return risk_matches(value, risk_when)
 
 
 def _i131_blank_box_flag(question: dict[str, Any], description: str) -> dict[str, Any]:
@@ -620,7 +579,7 @@ def _i131_blank_box_flags(answers: dict[str, Any]) -> Callable[[dict[str, Any], 
 def _supplemental_format_flags(question: dict[str, Any], value: Any) -> list[dict[str, Any]]:
     if question["id"] != "i131_expected_trip_length":
         return []
-    if not value_is_answered(value) or _valid_positive_integer(value):
+    if not value_is_answered(value) or valid_positive_integer(value):
         return []
     return [
         {
@@ -633,6 +592,22 @@ def _supplemental_format_flags(question: dict[str, Any], value: Any) -> list[dic
             "pdf_ref": question["pdf_ref"],
         }
     ]
+
+
+def _conditional_required_question_ids(form_key: str, answers: dict[str, Any]) -> set[str]:
+    """Returns the Form I-765 and I-864 questions that an earlier answer makes required."""
+    required_ids: set[str] = set()
+    if form_key == "i765":
+        if answers.get("i765_physical_same_as_mailing") is False:
+            required_ids |= {f"beneficiary_physical_{part}" for part in ("address_line1", "city", "state", "zip")}
+        if answers.get("beneficiary_has_ssn") is True:
+            required_ids.add("beneficiary_social_security_number")
+    if form_key == "i864" and answers.get("i864_physical_same_as_mailing") is False:
+        required_ids |= {"petitioner_physical_address_line1", "petitioner_physical_city"}
+        # A home abroad has neither.
+        if not _risk_matches(answers.get("petitioner_country_of_domicile"), "not_united_states"):
+            required_ids |= {"petitioner_physical_state", "petitioner_physical_zip"}
+    return required_ids
 
 
 def evaluate_form_answers(form_key: str, answers: dict[str, Any]) -> dict[str, Any]:
@@ -653,6 +628,7 @@ def evaluate_form_answers(form_key: str, answers: dict[str, Any]) -> dict[str, A
             f"The answer to '{question['label']}' may be outside the expected first-marriage, "
             "U.S.-citizen-spouse concurrent filing profile."
         ),
+        conditional_required_ids=lambda answers: _conditional_required_question_ids(normalized_form_key, answers),
         # An untouched form is only missing answers, so blank boxes are flagged once it has some.
         extra_question_flags=_i131_blank_box_flags(answers)
         if normalized_form_key == "i131" and value_is_answered(answers)
@@ -688,11 +664,11 @@ def save_form_page_answers(
     """Saves one form page and updates the case facts it projects to."""
     config = get_supplemental_form_config(form_key)
     page_by_id = {page["id"]: page for page in config["pages"]}
-    page_ids = set(page_by_id)
-    if page_id not in page_ids:
+    if page_id not in page_by_id:
         raise ValueError(f"Unknown {config['form_code']} questionnaire page")
     answers = {question_id: _normalize_form_answer(question_id, value) for question_id, value in answers.items()}
     check_case_values(build_form_intake_projection(form_key, answers))
+    previous = build_form_intake_projection(form_key, get_form_state(session, case_id, form_key)["answers"])
 
     step_key = form_step_key(form_key, page_id)
     step = session.exec(
@@ -734,12 +710,12 @@ def save_form_page_answers(
 
     state = get_form_state(session, case_id, form_key)
     projection = build_form_intake_projection(form_key, state["answers"])
-    upsert_intake_step(session, case_id, form_projection_step_key(form_key), projection)
+    save_form_projection(session, case_id, form_projection_step_key(form_key), projection, previous)
     apply_case_projection(session, case_id, get_merged_case_intake(session, case_id))
     return get_form_state(session, case_id, form_key)
 
 
-# These forms reuse saved I-485 answers, so a case saved before a mapping existed still gets them.
+# These forms also read saved I-485 answers the case facts lack, so a case saved before a mapping existed still gets them.
 FORMS_USING_I485_ANSWERS = {"i765", "i131", "i130a"}
 
 
@@ -747,7 +723,9 @@ def get_form_case_intake(session: Session, case_id: UUID, form_key: str) -> dict
     """Return the case facts a form draws on, so import, generation, and validation agree."""
     merged = get_merged_case_intake(session, case_id)
     if normalize_form_key(form_key) in FORMS_USING_I485_ANSWERS:
-        return {**merged, **build_i485_intake_projection(get_i485_state(session, case_id)["answers"])}
+        facts = build_i485_intake_projection(get_i485_state(session, case_id)["answers"])
+        merge_case_facts(facts, {key: value for key, value in merged.items() if value_is_answered(value)})
+        return facts
     return merged
 
 
@@ -822,7 +800,10 @@ def import_form_answers_from_case_data(
 
     refreshed_state = get_form_state(session, case_id, form_key)
     projection = build_form_intake_projection(form_key, refreshed_state["answers"])
-    upsert_intake_step(session, case_id, form_projection_step_key(form_key), projection)
+    previous = build_form_intake_projection(form_key, state["answers"])
+    save_form_projection(
+        session, case_id, form_projection_step_key(form_key), projection, previous, imported=not overwrite
+    )
     apply_case_projection(session, case_id, get_merged_case_intake(session, case_id))
 
     return {
@@ -844,12 +825,13 @@ def build_form_fill_preview(session: Session, case_id: UUID, form_key: str) -> d
     fields: list[dict[str, Any]] = []
     missing_required: list[dict[str, Any]] = []
     low_confidence_fields: list[dict[str, Any]] = []
+    conditional_required_ids = _conditional_required_question_ids(config["form_key"], answers)
     for page in config["pages"]:
         for question in page["questions"]:
             question_id = question["id"]
             value = answers.get(question_id)
             if not value_is_answered(value):
-                if question.get("required"):
+                if question.get("required") or question_id in conditional_required_ids:
                     missing_required.append(
                         {
                             "question_id": question_id,

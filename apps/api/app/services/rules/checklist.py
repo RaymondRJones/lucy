@@ -69,7 +69,9 @@ class ChecklistCompletionPolicy:
                 else ChecklistProgressStatus.not_started.value
             )
 
-        normalized_status = existing_status if existing_status in valid_statuses else None
+        # "Not applicable" describes an item that did not apply, so it is no status for one that does now.
+        kept_statuses = valid_statuses - {ChecklistProgressStatus.not_applicable.value}
+        normalized_status = existing_status if existing_status in kept_statuses else None
         if upload_count > 0 and normalized_status in {None, ChecklistProgressStatus.not_started.value}:
             return ChecklistProgressStatus.uploaded.value
         if upload_count == 0 and normalized_status == ChecklistProgressStatus.uploaded.value:

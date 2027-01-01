@@ -1,36 +1,22 @@
 from __future__ import annotations
 
-from fastapi.testclient import TestClient
+from case_helpers import create_case, make_client_session, make_session
 from pypdf import PdfReader
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
-from app.cli.seed_happy_path import PRESCREEN_ANSWERS
-from app.cli.seed_packet_scenarios import SCENARIOS, _create_case, _scenario_answers
-from app.db.session import get_session
+from app.cli.seed_happy_path import PRESCREEN_ANSWERS, _create_case
+from app.cli.seed_packet_scenarios import SCENARIOS, _scenario_answers
 from app.main import app
 from app.models.entities import CaseRecord
 from app.services.filing_validation import validate_case_filings
+from app.services.form_ingestion import import_form_answers_from_case_data
 from app.services.form_pdf import generate_form_pdf
-from app.services.intake import country_name, get_merged_case_intake, upsert_intake_step
+from app.services.i485 import save_i485_page_answers
+from app.services.intake import country_name, derive_case_facts, get_merged_case_intake, upsert_intake_step
 from app.services.packet_assembly import assemble_packet_pdf
 from app.services.prescreen import evaluate_prescreen, get_prescreen_state, save_prescreen_answers
 from app.services.qa import run_qa
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
-
-
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="Prescreen case", workflow_type="marriage_concurrent")
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
 
 
 def test_prescreen_branches_to_i130_when_not_filed():
@@ -194,12 +180,14 @@ def test_prescreen_pauses_forms_when_i130_status_is_unknown():
 
     assert evaluation["status"] == "blocked_needs_review"
     assert evaluation["included_forms"] == []
-    assert any(item["form_code"] == "form_i485" for item in evaluation["eliminated_forms"])
+    assert {"form_code": "form_i485", "label": "Form I-485"}.items() <= {
+        key: value for item in evaluation["eliminated_forms"] if item["form_code"] == "form_i485" for key, value in item.items()
+    }.items()
 
 
 def _seeded_case(session: Session, scenario=SCENARIOS[0]) -> CaseRecord:
     answers = _scenario_answers(scenario)
-    case = _create_case(session, scenario, answers)
+    case = _create_case(session, scenario.case_name)
     upsert_intake_step(session, case.id, "scenario", answers)
     save_prescreen_answers(session, case.id, PRESCREEN_ANSWERS)
     return case
@@ -239,20 +227,17 @@ def test_saved_address_history_clears_the_prescreen_address_flag():
 
 
 def test_saving_a_blocked_prescreen_updates_the_stored_readiness():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-    case = _seeded_case(session)
-    case.readiness_label = "Ready to print and assemble"
-    session.add(case)
-    session.commit()
-    app.dependency_overrides[get_session] = lambda: session
+    client, session = make_client_session()
     try:
-        response = TestClient(app).post(
+        case = _seeded_case(session)
+        case.readiness_label = "Ready to print and assemble"
+        session.add(case)
+        session.commit()
+        response = client.post(
             f"/api/v1/cases/{case.id}/prescreen", json={"answers": {"i130_filing_status": "denied_revoked_withdrawn"}}
         )
     finally:
-        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.clear()
 
     assert response.status_code == 200
     session.refresh(case)
@@ -333,20 +318,108 @@ def test_generated_i130a_part_3_carries_the_foreign_employer(tmp_path):
 
 
 def test_saving_prescreen_refreshes_an_existing_checklist():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-    case = _seeded_case(session)
-    app.dependency_overrides[get_session] = lambda: session
+    client, session = make_client_session()
     try:
-        client = TestClient(app)
+        case = _seeded_case(session)
         client.post(f"/api/v1/cases/{case.id}/checklist/generate")
         before = {item["code"]: item["applicability"] for item in client.get(f"/api/v1/cases/{case.id}/checklist").json()["items"]}
         response = client.post(f"/api/v1/cases/{case.id}/prescreen", json={"answers": {"first_marriage_for_both": False}})
         after = {item["code"]: item["applicability"] for item in client.get(f"/api/v1/cases/{case.id}/checklist").json()["items"]}
     finally:
-        app.dependency_overrides.pop(get_session, None)
+        app.dependency_overrides.clear()
 
     assert response.status_code == 200
     assert before["prior_marriage_termination_records"] == "not_applicable"
     assert after["prior_marriage_termination_records"] != "not_applicable"
+
+
+def test_an_i485_parole_entry_is_not_shown_as_a_visa_entry():
+    session = make_session()
+    case = create_case(session)
+    save_prescreen_answers(session, case.id, {"beneficiary_location": "usa", "last_entry_type": "visa_admitted"})
+    save_i485_page_answers(session, case.id, "page_03_arrival_i94", {"beneficiary_last_arrival_type": "paroled"})
+
+    state = get_prescreen_state(session, case.id)
+    save_prescreen_answers(session, case.id, {"has_children": False})
+
+    assert state["answers"]["last_entry_type"] == "paroled"
+    assert "entry_type_review_recommended" in {flag["code"] for flag in state["evaluation"]["flags"]}
+    assert get_merged_case_intake(session, case.id)["beneficiary_last_arrival_type"] == "paroled"
+
+
+@pytest.mark.parametrize("facts", [{"beneficiary_entered_us_legally": True}, {"beneficiary_last_arrival_type": "admitted"}])
+def test_a_legal_entry_alone_leaves_the_entry_question_open(facts):
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(session, case.id, "baseline", facts)
+
+    assert "last_entry_type" not in get_prescreen_state(session, case.id)["answers"]
+
+
+@pytest.mark.parametrize(
+    ("typed", "choice"),
+    [("J-1 exchange visitor", "j1"), ("TPS", "tps"), ("Parolee", "parolee"), ("Asylum pending", "asylum_pending"), ("WT", "esta_vwp"), ("O-1", "O-1")],
+)
+def test_status_typed_on_a_form_matches_the_prescreen_choice(typed, choice):
+    session = make_session()
+    case = create_case(session)
+    upsert_intake_step(session, case.id, "i485_projection", {"beneficiary_current_immigration_status": typed})
+
+    assert get_prescreen_state(session, case.id)["answers"]["current_status"] == choice
+
+    save_prescreen_answers(session, case.id, {"current_status": choice})
+    assert get_merged_case_intake(session, case.id)["beneficiary_current_immigration_status"] == typed
+
+
+def test_marriage_place_reaches_the_forms():
+    session = make_session()
+    case = create_case(session)
+    save_prescreen_answers(
+        session,
+        case.id,
+        {"marriage_details": {"marriage_city": "Miami", "marriage_state": "Florida", "marriage_country": "United States"}},
+    )
+    answers = import_form_answers_from_case_data(session, case.id, "i130")["state"]["answers"]
+    assert answers["marriage_place_city"] == "Miami"
+    assert answers["marriage_place_state"] == "Florida"
+    assert answers["marriage_place_country"] == "United States"
+
+    older = create_case(session)
+    upsert_intake_step(session, older.id, "prescreen", {"marriage_city": "Cali", "marriage_state_country": "Valle, Colombia"})
+    merged = get_merged_case_intake(session, older.id)
+    assert (merged["marriage_place_city"], merged["marriage_place_state"], merged["marriage_place_country"]) == ("Cali", "Valle", "Colombia")
+
+
+def test_cleared_prescreen_answers_stay_cleared():
+    session = make_session()
+    case = create_case(session)
+    save_prescreen_answers(
+        session,
+        case.id,
+        {
+            "i130_filing_status": "pending",
+            "i130_receipt_number": "IOE0000000000",
+            "bona_fide_evidence_categories": ["joint_lease_mortgage"],
+            "immigration_violations": ["prior_removal"],
+            "marriage_details": {"marriage_date": "2024-05-15", "marriage_city": "Miami"},
+        },
+    )
+    assert derive_case_facts(get_merged_case_intake(session, case.id))["escalation_flags"]["removal_history"] is True
+
+    state = save_prescreen_answers(
+        session,
+        case.id,
+        {
+            "i130_receipt_number": "",
+            "bona_fide_evidence_categories": [],
+            "immigration_violations": [],
+            "marriage_details": {"marriage_city": ""},
+        },
+    )
+
+    merged = get_merged_case_intake(session, case.id)
+    assert state["answers"]["i130_filing_status"] == "pending"
+    assert state["answers"]["marriage_details"] == {"marriage_date": "2024-05-15"}
+    assert not {"i130_receipt_number", "bona_fide_evidence_categories", "immigration_violations"} & state["answers"].keys()
+    assert not merged.get("has_joint_lease")
+    assert derive_case_facts(merged)["escalation_flags"]["removal_history"] is False

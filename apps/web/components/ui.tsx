@@ -1,11 +1,10 @@
-import Link from "next/link";
 import type { ReactNode } from "react";
 
 export function cx(...values: Array<string | false | null | undefined>) {
   return values.filter(Boolean).join(" ");
 }
 
-type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+type ButtonVariant = "primary" | "secondary" | "ghost";
 type ButtonSize = "sm" | "md" | "lg";
 
 const BUTTON_BASE =
@@ -15,8 +14,7 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
     "bg-pine text-white shadow-card hover:bg-pine-strong active:bg-pine-strong disabled:bg-line disabled:text-muted disabled:shadow-none disabled:opacity-100",
   secondary: "border border-line-strong bg-white text-ink shadow-card hover:border-ink/40 hover:bg-paper active:bg-line/60",
-  ghost: "text-pine hover:bg-pine-soft active:bg-mist",
-  danger: "border border-red-300 bg-white text-red-800 hover:bg-red-50 active:bg-red-100",
+  ghost: "text-pine hover:bg-pine-soft",
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
@@ -29,9 +27,10 @@ export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSi
   return cx(BUTTON_BASE, BUTTON_VARIANTS[variant], BUTTON_SIZES[size], extra);
 }
 
-export const inputClass =
-  "h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40 disabled:cursor-not-allowed disabled:bg-paper disabled:text-muted";
-export const selectClass = inputClass;
+// For questions inside a fieldset that is disabled during each save, where a disabled look would flash.
+export const questionInputClass =
+  "h-10 w-full rounded-lg border border-line-strong bg-white px-3 text-sm text-ink transition-colors hover:border-ink/40";
+export const inputClass = `${questionInputClass} disabled:cursor-not-allowed disabled:bg-paper disabled:text-muted`;
 export const textareaClass =
   "w-full rounded-lg border border-line-strong bg-white px-3 py-2 text-sm leading-6 text-ink transition-colors hover:border-ink/40";
 export const labelClass = "text-sm font-semibold text-ink";
@@ -47,7 +46,7 @@ export function Card({
 }: {
   children: ReactNode;
   className?: string;
-  as?: "section" | "div" | "aside" | "article";
+  as?: "section" | "aside";
   id?: string;
   "aria-labelledby"?: string;
 }) {
@@ -178,7 +177,7 @@ const WARNING_PATTERN = /(skipped|no payment|not added|need attention)/i;
 const UNREACHABLE_PATTERN = /could not reach the lucy api/i;
 
 // Status line for the result of the last action. Errors are announced assertively; warnings stand out in amber.
-export function StatusMessage({ message, className }: { message: string | null | undefined; className?: string }) {
+export function StatusMessage({ message }: { message: string | null | undefined }) {
   if (!message) {
     return null;
   }
@@ -191,7 +190,6 @@ export function StatusMessage({ message, className }: { message: string | null |
       className={cx(
         "flex flex-wrap items-start gap-x-2 gap-y-2 rounded-lg border px-3 py-2 text-sm leading-6",
         isError ? "border-red-200 bg-red-50 text-red-900" : isWarning ? "border-amber-200 bg-amber-50 text-amber-950" : "border-line bg-white text-muted",
-        className,
       )}
     >
       <span
@@ -212,12 +210,10 @@ export function ProgressBar({
   value,
   label,
   className,
-  tone = "pine",
 }: {
   value: number;
   label: string;
   className?: string;
-  tone?: "pine" | "neutral";
 }) {
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   return (
@@ -230,28 +226,10 @@ export function ProgressBar({
       className={cx("h-2 overflow-hidden rounded-full bg-line", className)}
     >
       <div
-        className={cx("h-full rounded-full transition-[width] duration-300", tone === "pine" ? "bg-pine" : "bg-muted")}
+        className="h-full rounded-full bg-pine transition-[width] duration-300"
         style={{ width: `${clamped}%` }}
       />
     </div>
-  );
-}
-
-export function Stat({ label, value, detail, tone = "neutral" }: { label: string; value: ReactNode; detail?: ReactNode; tone?: Tone }) {
-  return (
-    <div className={cx("rounded-lg border px-4 py-3", tone === "danger" ? "border-red-200 bg-red-50" : tone === "warning" ? "border-amber-200 bg-amber-50" : "border-line bg-paper")}>
-      <p className="text-xs font-semibold text-muted">{label}</p>
-      <p className="mt-1 text-2xl font-semibold tabular-nums text-ink">{value}</p>
-      {detail ? <p className="mt-0.5 text-xs leading-5 text-muted">{detail}</p> : null}
-    </div>
-  );
-}
-
-export function TextLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
-  return (
-    <Link href={href} className={cx("font-semibold text-pine underline-offset-4 hover:underline", className)}>
-      {children}
-    </Link>
   );
 }
 
@@ -278,15 +256,13 @@ export function YesNoControl({
   value,
   onChange,
   label,
-  className,
 }: {
   value: unknown;
   onChange: (value: boolean) => void;
   label: string;
-  className?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className={cx("grid w-full grid-cols-2 gap-2 justify-self-start sm:w-72", className)}>
+    <div role="radiogroup" aria-label={label} className="grid w-full grid-cols-2 gap-2 justify-self-start sm:w-72">
       {[
         { value: true, text: "Yes" },
         { value: false, text: "No" },

@@ -9,18 +9,20 @@ import json
 from typing import Any
 
 from pypdf import PdfReader
-from sqlmodel import Session, select
+from sqlmodel import Session
 
-from app.cli.seed_happy_path import PRESCREEN_ANSWERS, sample_answers, seed_i485, seed_supplemental_form
+from app.cli.seed_happy_path import (
+    PRESCREEN_ANSWERS,
+    _create_case,
+    _mark_applicable_checklist_complete,
+    sample_answers,
+    seed_i485,
+    seed_supplemental_form,
+)
 from app.cli.seed_placeholder_pdf import packet_section_for_checklist_code, write_seed_placeholder_pdf
 from app.core.config import settings
 from app.db.session import create_db_and_tables, engine
-from app.models.entities import (
-    CaseChecklistItem,
-    CaseRecord,
-    ChecklistProgressStatus,
-    UploadedDocument,
-)
+from app.models.entities import CaseChecklistItem, CaseRecord, UploadedDocument
 from app.services.checklist import generate_checklist
 from app.services.intake import upsert_intake_step
 from app.services.packet_assembly import assemble_packet_pdf
@@ -32,7 +34,6 @@ from app.services.qa import run_qa
 class PacketScenario:
     slug: str
     case_name: str
-    state_code: str
     carrier: str
     petitioner_first_name: str
     petitioner_last_name: str
@@ -55,7 +56,6 @@ SCENARIOS = [
     PacketScenario(
         slug="ca-full-translation",
         case_name="Packet scenario - California full packet with translation",
-        state_code="CA",
         carrier="usps",
         petitioner_first_name="Jordan",
         petitioner_last_name="Parker",
@@ -73,7 +73,6 @@ SCENARIOS = [
     PacketScenario(
         slug="tx-work-only",
         case_name="Packet scenario - Texas work permit no travel",
-        state_code="TX",
         carrier="private",
         petitioner_first_name="Mia",
         petitioner_last_name="Rivera",
@@ -97,7 +96,6 @@ SCENARIOS = [
     PacketScenario(
         slug="ga-core-only",
         case_name="Packet scenario - Georgia core adjustment only",
-        state_code="GA",
         carrier="usps",
         petitioner_first_name="Taylor",
         petitioner_last_name="Brooks",
@@ -115,7 +113,6 @@ SCENARIOS = [
     PacketScenario(
         slug="az-prior-marriage-travel",
         case_name="Packet scenario - Arizona travel request with prior marriage record",
-        state_code="AZ",
         carrier="private",
         petitioner_first_name="Casey",
         petitioner_last_name="Nguyen",
@@ -131,7 +128,6 @@ SCENARIOS = [
         first_marriage_for_both=False,
         annual_income=86000,
         extra_answers={
-            "beneficiary_marriage_count": 2,
             "beneficiary_prior_marriages": [
                 {
                     "family_name": "Example",
@@ -141,16 +137,13 @@ SCENARIOS = [
                     "how_ended": "divorced",
                 }
             ],
-            "beneficiary_prior_marriage_termination_date": "2021-08-20",
             "i131_travel_purpose": "Short family visit for a parent's scheduled medical procedure.",
-            "i131_countries_to_visit": "Mexico",
             "i131_expected_trip_length": 10,
         },
     ),
     PacketScenario(
         slug="co-pending-i130",
         case_name="Packet scenario - Colorado I-485 after I-130 already pending",
-        state_code="CO",
         carrier="usps",
         petitioner_first_name="Robin",
         petitioner_last_name="Hayes",
@@ -170,7 +163,6 @@ SCENARIOS = [
     PacketScenario(
         slug="wa-public-benefit-history",
         case_name="Packet scenario - Washington means-tested benefit on 09/18/26 I-485",
-        state_code="WA",
         carrier="usps",
         petitioner_first_name="Morgan",
         petitioner_last_name="Lee",
@@ -209,7 +201,6 @@ SCENARIOS = [
     PacketScenario(
         slug="il-long-public-charge-answers",
         case_name="Packet scenario - Illinois long public charge answers using Part 14",
-        state_code="IL",
         carrier="private",
         petitioner_first_name="Alex",
         petitioner_last_name="Novak",
@@ -252,7 +243,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--web-base-url", default="http://localhost:3000")
     parser.add_argument("--no-generate-packets", action="store_true")
-    parser.add_argument("--only", nargs="+", metavar="SLUG", help="Seed only these scenario slugs.")
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="SLUG",
+        choices=[scenario.slug for scenario in SCENARIOS],
+        help="Seed only these scenario slugs.",
+    )
     return parser
 
 
@@ -294,13 +291,7 @@ def _scenario_answers(scenario: PacketScenario) -> dict[str, Any]:
             "petitioner_email": petitioner_email,
             "petitioner_phone": "0000001000",
             "petitioner_mobile_phone": "0000001000",
-            "petitioner_social_security_number": "000000001",
             "petitioner_current_address": address,
-            "petitioner_current_address_line1": address["line1"],
-            "petitioner_current_address_line2": address["line2"],
-            "petitioner_current_city": address["city"],
-            "petitioner_current_state": address["state"],
-            "petitioner_current_zip": address["zip"],
             "beneficiary_first_name": scenario.beneficiary_first_name,
             "beneficiary_last_name": scenario.beneficiary_last_name,
             "beneficiary_middle_name": "",
@@ -334,16 +325,6 @@ def _scenario_answers(scenario: PacketScenario) -> dict[str, Any]:
             "parent2_city_of_residence": birth_city,
             "parent2_country_of_residence": scenario.beneficiary_country,
             "i131_countries_to_visit": scenario.beneficiary_country,
-            "beneficiary_current_address_line1": address["line1"],
-            "beneficiary_current_address_line2": address["line2"],
-            "beneficiary_current_city": address["city"],
-            "beneficiary_current_state": address["state"],
-            "beneficiary_current_zip": address["zip"],
-            "beneficiary_mailing_address_line1": address["line1"],
-            "beneficiary_mailing_address_line2": address["line2"],
-            "beneficiary_mailing_city": address["city"],
-            "beneficiary_mailing_state": address["state"],
-            "beneficiary_mailing_zip": address["zip"],
             "beneficiary_mailing_country": "United States",
             "first_marriage_for_both": scenario.first_marriage_for_both,
             "beneficiary_marriage_count": 1 if scenario.first_marriage_for_both else 2,
@@ -351,21 +332,6 @@ def _scenario_answers(scenario: PacketScenario) -> dict[str, Any]:
             "wants_i131": scenario.wants_i131,
             "needs_translation": scenario.needs_translation,
             "i130_filing_status": scenario.i130_filing_status,
-            "petitioner_physical_address_line1": address["line1"],
-            "petitioner_physical_address_line2": address["line2"],
-            "petitioner_physical_city": address["city"],
-            "petitioner_physical_state": address["state"],
-            "petitioner_physical_zip": address["zip"],
-            "beneficiary_intended_us_address_line1": address["line1"],
-            "beneficiary_intended_us_address_line2": address["line2"],
-            "beneficiary_intended_us_city": address["city"],
-            "beneficiary_intended_us_state": address["state"],
-            "beneficiary_intended_us_zip": address["zip"],
-            "beneficiary_last_shared_address_line1": address["line1"],
-            "beneficiary_last_shared_address_line2": address["line2"],
-            "beneficiary_last_shared_city": address["city"],
-            "beneficiary_last_shared_state": address["state"],
-            "beneficiary_last_shared_zip": address["zip"],
             "beneficiary_adjustment_city": address["city"],
             "beneficiary_adjustment_state": address["state"],
             "petitioner_spouse1_last_name": scenario.beneficiary_last_name,
@@ -382,38 +348,29 @@ def _scenario_answers(scenario: PacketScenario) -> dict[str, Any]:
             "g1145_middle_name": "",
             "g1145_email": beneficiary_email,
             "g1145_mobile_phone": "0000002000",
-            "reviewed_current_fees": True,
-            "reviewed_current_form_editions": True,
         }
     )
+    for prefix in (
+        "petitioner_current",
+        "petitioner_physical",
+        "beneficiary_current",
+        "beneficiary_mailing",
+        "beneficiary_intended_us",
+        "beneficiary_last_shared",
+    ):
+        answers[f"{prefix}_address_line1"] = address["line1"]
+        answers[f"{prefix}_address_line2"] = address["line2"]
+        for part in ("city", "state", "zip"):
+            answers[f"{prefix}_{part}"] = address[part]
     answers.update(scenario.extra_answers)
     return answers
 
 
-def _create_case(session: Session, scenario: PacketScenario, answers: dict[str, Any]) -> CaseRecord:
-    case = CaseRecord(
-        case_name=scenario.case_name,
-        workflow_type="marriage_concurrent",
-        petitioner_email=answers["petitioner_email"],
-        beneficiary_email=answers["beneficiary_email"],
-        country_of_focus=scenario.beneficiary_country[:8].upper(),
-    )
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
-
-
-def _seed_valid_uploads(session: Session, case: CaseRecord, scenario: PacketScenario) -> int:
+def _seed_valid_uploads(
+    session: Session, case: CaseRecord, scenario: PacketScenario, items: list[CaseChecklistItem]
+) -> int:
     upload_dir = settings.upload_dir
     upload_dir.mkdir(parents=True, exist_ok=True)
-    items = list(
-        session.exec(
-            select(CaseChecklistItem)
-            .where(CaseChecklistItem.case_id == case.id)
-            .order_by(CaseChecklistItem.sort_order.asc())
-        )
-    )
     upload_count = 0
     now = datetime.now(UTC)
     for item in items:
@@ -455,20 +412,9 @@ def _seed_valid_uploads(session: Session, case: CaseRecord, scenario: PacketScen
     return upload_count
 
 
-def _mark_applicable_checklist_complete(session: Session, case_id: Any) -> None:
-    items = list(session.exec(select(CaseChecklistItem).where(CaseChecklistItem.case_id == case_id)))
-    for item in items:
-        if item.applicability == "not_applicable":
-            continue
-        item.completion_status = ChecklistProgressStatus.complete.value
-        item.updated_at = datetime.now(UTC)
-        session.add(item)
-    session.commit()
-
-
 def _seed_scenario(session: Session, scenario: PacketScenario, generate_packets: bool) -> dict[str, Any]:
     answers = _scenario_answers(scenario)
-    case = _create_case(session, scenario, answers)
+    case = _create_case(session, scenario.case_name)
     upsert_intake_step(session, case.id, f"packet_scenario:{scenario.slug}", answers)
     save_prescreen_answers(session, case.id, PRESCREEN_ANSWERS)
     seed_i485(session, case, answers)
@@ -482,19 +428,18 @@ def _seed_scenario(session: Session, scenario: PacketScenario, generate_packets:
         seed_supplemental_form(session, case, "i130a", answers)
     session.commit()
 
+    checklist_items, _ = generate_checklist(session, case.id)
+    upload_count = _seed_valid_uploads(session, case, scenario, checklist_items)
     checklist_items, facts = generate_checklist(session, case.id)
-    upload_count = _seed_valid_uploads(session, case, scenario)
-    checklist_items, facts = generate_checklist(session, case.id)
-    _mark_applicable_checklist_complete(session, case.id)
+    _mark_applicable_checklist_complete(session, case)
     qa_issues, qa_summary = run_qa(session, case.id)
-    _mark_applicable_checklist_complete(session, case.id)
 
     packet_summary: dict[str, Any] | None = None
     if generate_packets:
         packet = assemble_packet_pdf(
             session=session,
             case_id=case.id,
-            state_code=scenario.state_code,
+            state_code=scenario.state,
             carrier=scenario.carrier,
             allow_incomplete=True,
         )
@@ -517,7 +462,7 @@ def _seed_scenario(session: Session, scenario: PacketScenario, generate_packets:
         "slug": scenario.slug,
         "case_id": str(case.id),
         "case_name": case.case_name,
-        "state_code": scenario.state_code,
+        "state_code": scenario.state,
         "carrier": scenario.carrier,
         "wants_i765": scenario.wants_i765,
         "wants_i131": scenario.wants_i131,

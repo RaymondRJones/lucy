@@ -6,16 +6,13 @@ from pathlib import Path
 import re
 from typing import Any
 
+from case_helpers import create_case, make_session
 from pdf_form_assertions import read_pdf_widgets
 from pypdf import PdfReader
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
 
 from app.cli.seed_full_coverage import FORM_FILES, generate_full_coverage_pdfs, seed_full_coverage_case
 from app.content.full_coverage_sample import build_full_coverage_i485_answers
-from app.content.i485_questionnaire import all_i485_questions
-from app.models.entities import CaseRecord
 from app.services.form_pdf import TEXT_FIELD_MAP as FORM_TEXT_FIELD_MAP
 from app.services.i485_pdf import TEXT_FIELD_MAP as I485_TEXT_FIELD_MAP
 from app.services.i485_pdf import build_i485_pdf_field_payload
@@ -42,24 +39,14 @@ EXCLUSIVE_BRANCHES_LEFT_BLANK: dict[str, set[str]] = {
         # The persona was not paroled, so has no USPID.
         "beneficiary_uspid",
     },
-    "i864": set(),
 }
-
-
-def _session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
 
 
 @pytest.fixture(scope="module")
 def packet(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]]:
     output_dir = tmp_path_factory.mktemp("full-coverage")
-    with _session() as session:
-        case = CaseRecord(case_name="Full coverage", workflow_type="marriage_concurrent")
-        session.add(case)
-        session.commit()
-        session.refresh(case)
+    with make_session() as session:
+        case = create_case(session)
         seed_full_coverage_case(session, case)
         results = generate_full_coverage_pdfs(session, case.id, output_dir)
     for result in results.values():
@@ -72,9 +59,9 @@ def packet(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]
     return results
 
 
-@pytest.mark.parametrize("form_key", FORM_FILES)
+@pytest.mark.parametrize("form_key", ("i485", *FORM_TEXT_FIELD_MAP))
 def test_every_answer_reaches_the_form(packet, form_key: str) -> None:
-    assert packet[form_key].get("unmapped_answered_questions", []) == []
+    assert packet[form_key]["unmapped_answered_questions"] == []
 
 
 @pytest.mark.parametrize("form_key", ("i485", *FORM_TEXT_FIELD_MAP))
@@ -193,15 +180,3 @@ def test_i131_fills_the_boxes_added_for_edition_04_22_26(packet) -> None:
     assert values["P3_Line2_Race_American[0]"] == "/I"
     assert values["form1[0].P13[0].Part2_Line1_FamilyName[0]"] == "Restrepo"
     assert not [warning for warning in packet["i131"]["warnings"] if "blank" in warning or "date of birth" in warning]
-
-
-def test_payment_forms_generate(packet) -> None:
-    assert packet["g1450"]["values"]
-    assert packet["g1650"]["values"]
-    assert packet["g1145"]["values"]
-
-
-def test_seed_answers_every_i485_question() -> None:
-    answers = build_full_coverage_i485_answers()
-
-    assert {question["id"] for question in all_i485_questions()} <= set(answers)

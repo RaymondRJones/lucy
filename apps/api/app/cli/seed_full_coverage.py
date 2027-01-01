@@ -11,6 +11,7 @@ from uuid import UUID
 from pypdf import PdfReader
 from sqlmodel import Session
 
+from app.cli.seed_happy_path import seed_i485
 from app.content.full_coverage_sample import (
     FULL_COVERAGE_BANK_PAYMENT,
     FULL_COVERAGE_CARD_PAYMENT,
@@ -20,7 +21,6 @@ from app.content.full_coverage_sample import (
     build_full_coverage_i485_answers,
     full_coverage_answers,
 )
-from app.content.i485_questionnaire import I485_QUESTIONNAIRE
 from app.core.config import settings
 from app.db.session import create_db_and_tables, engine
 from app.models.entities import CaseRecord
@@ -30,7 +30,6 @@ from app.services.form_ingestion import save_form_page_answers
 from app.services.form_pdf import generate_form_pdf
 from app.services.g1450 import generate_g1450_pdf_from_payload
 from app.services.g1650 import generate_g1650_pdf_from_payload
-from app.services.i485 import save_i485_page_answers
 from app.services.i485_pdf import DEFAULT_I485_TEMPLATE_PATH, generate_i485_pdf
 from app.services.intake import upsert_intake_step
 from app.services.prescreen import save_prescreen_answers
@@ -83,10 +82,7 @@ def seed_full_coverage_case(session: Session, case: CaseRecord) -> None:
     """Saves the persona's intake, prescreen, I-485, and supplemental form answers on a case."""
     upsert_intake_step(session, case.id, "full_coverage_sample", full_coverage_answers())
     save_prescreen_answers(session, case.id, FULL_COVERAGE_PRESCREEN_ANSWERS)
-    i485_answers = build_full_coverage_i485_answers()
-    for page in I485_QUESTIONNAIRE:
-        page_answers = {question["id"]: i485_answers[question["id"]] for question in page["questions"]}
-        save_i485_page_answers(session, case.id, page["id"], page_answers)
+    seed_i485(session, case, build_full_coverage_i485_answers())
     for form_key in FULL_COVERAGE_FORM_KEYS:
         for page_id, page_answers in build_full_coverage_form_answers(form_key).items():
             save_form_page_answers(session, case.id, form_key, page_id, page_answers)
@@ -151,27 +147,20 @@ def _widget_fields(path: Path) -> list[dict[str, Any]]:
                 filled = bool(value is not None and str(value).strip())
             else:
                 continue
-            read_only = bool(int(annotation.get("/Ff") or parent.get("/Ff") or 0) & 1)
             fields.append(
                 {
                     "page": page_number,
                     "name": name,
                     "type": "checkbox" if field_type == "/Btn" else "text",
                     "filled": filled,
-                    "read_only": read_only,
                     "tooltip": tooltip,
                 }
             )
     return fields
 
 
-def _blank_reason(field: dict[str, Any]) -> str | None:
-    tooltip = field["tooltip"].lower()
-    if any(marker in tooltip for marker in THIRD_PARTY_FIELD_MARKERS):
-        return "third_party"
-    if "signature" in tooltip or "date of signature" in tooltip:
-        return "signed_by_hand"
-    return None
+def _is_third_party_or_signature(field: dict[str, Any]) -> bool:
+    return any(marker in field["tooltip"].lower() for marker in (*THIRD_PARTY_FIELD_MARKERS, "signature"))
 
 
 def coverage_report(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -181,8 +170,8 @@ def coverage_report(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
         fields = _widget_fields(Path(result["path"]))
         text_fields = [field for field in fields if field["type"] == "text"]
         blank = [field for field in text_fields if not field["filled"]]
-        expected_blank = [field for field in blank if _blank_reason(field)]
-        review_blank = [field for field in blank if not _blank_reason(field)]
+        expected_blank = [field for field in blank if _is_third_party_or_signature(field)]
+        review_blank = [field for field in blank if not _is_third_party_or_signature(field)]
         report[form_key] = {
             "path": str(result["path"]),
             "generation_status": result.get("generation_status", "payload"),

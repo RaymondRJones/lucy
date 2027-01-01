@@ -40,43 +40,24 @@ export function apiUrl(path: string) {
 
 const API_FAILED_MESSAGE = "Something went wrong while talking to the API.";
 
-function formatFieldPath(location: unknown) {
-  if (!Array.isArray(location)) {
-    return "field";
-  }
-  return location
-    .filter((part) => part !== "body")
-    .map((part) => String(part).replaceAll("_", " "))
-    .join(" ");
-}
-
-function apiErrorMessage(payload: unknown) {
-  const detail = payload && typeof payload === "object" && "detail" in payload ? payload.detail : undefined;
+function apiErrorMessage({ detail }: { detail?: string | { loc: (string | number)[]; msg: string }[] }) {
   if (typeof detail === "string") {
     return detail;
   }
-  if (detail && typeof detail === "object" && !Array.isArray(detail) && "message" in detail) {
-    return String(detail.message);
+  if (!detail?.length) {
+    return API_FAILED_MESSAGE;
   }
-  if (Array.isArray(detail)) {
-    const messages = detail
-      .map((issue) => {
-        if (!issue || typeof issue !== "object") {
-          return null;
-        }
-        const location = "loc" in issue ? formatFieldPath(issue.loc) : "field";
-        const message = "msg" in issue ? String(issue.msg) : "Invalid value";
-        return `${location}: ${message}`;
-      })
-      .filter((value): value is string => Boolean(value));
-    if (messages.length) {
-      return messages.slice(0, 4).join("; ") + (messages.length > 4 ? `; plus ${messages.length - 4} more` : "");
-    }
-  }
-  return API_FAILED_MESSAGE;
+  const messages = detail.map(({ loc, msg }) => {
+    const field = loc
+      .filter((part) => part !== "body")
+      .map((part) => String(part).replaceAll("_", " "))
+      .join(" ");
+    return `${field}: ${msg}`;
+  });
+  return messages.slice(0, 4).join("; ") + (messages.length > 4 ? `; plus ${messages.length - 4} more` : "");
 }
 
-export const API_UNREACHABLE_MESSAGE =
+const API_UNREACHABLE_MESSAGE =
   "Could not reach the Lucy API on this computer. Start it with npm run dev:api, then select Try again.";
 
 function canFetch(url: string, init?: RequestInit) {
@@ -118,7 +99,6 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
       headers: {
         "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
       },
       cache: "no-store",
     });
@@ -199,7 +179,6 @@ export function requestUpload(
     mime_type: string;
     document_language: string;
     has_translation: boolean;
-    extracted_fields?: Record<string, unknown>;
   },
 ) {
   return apiFetch<UploadRequestResponse>(`/api/v1/cases/${caseId}/uploads/request`, {
@@ -220,7 +199,6 @@ export async function uploadBinary(uploadUrl: string, file: File) {
   if (!response.ok) {
     throw new Error(await responseErrorMessage(response));
   }
-  return response.json();
 }
 
 export function confirmUpload(
@@ -229,12 +207,10 @@ export function confirmUpload(
     document_type: string;
     document_language: string;
     has_translation: boolean;
-    extracted_fields?: Record<string, unknown>;
-    extraction_confidence?: number;
     replace_existing?: boolean;
   },
 ) {
-  return apiFetch<UploadRecord>(`/api/v1/uploads/${uploadId}/confirm`, {
+  return apiFetch<UploadRecord & { kept_files: string[] }>(`/api/v1/uploads/${uploadId}/confirm`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -245,7 +221,7 @@ export function listUploads(caseId: string) {
 }
 
 export function deleteUpload(uploadId: string) {
-  return apiFetch<void>(`/api/v1/uploads/${uploadId}`, {
+  return apiFetch<{ kept_files: string[] }>(`/api/v1/uploads/${uploadId}`, {
     method: "DELETE",
   });
 }
@@ -292,29 +268,29 @@ export function saveI485Page(
   caseId: string,
   pageId: string,
   answers: Record<string, unknown>,
-  manualFlags?: Record<string, unknown>,
+  manualFlags: Record<string, unknown>,
 ) {
   return apiFetch<I485IngestionState>(`/api/v1/cases/${caseId}/i485-ingestion/page`, {
     method: "POST",
     body: JSON.stringify({
       page_id: pageId,
       answers,
-      manual_flags: manualFlags ?? {},
+      manual_flags: manualFlags,
     }),
   });
 }
 
-export function importI485FromUpload(caseId: string, payload?: { upload_id?: string; overwrite?: boolean }) {
+export function importI485FromUpload(caseId: string) {
   return apiFetch<I485PdfImportResponse>(`/api/v1/cases/${caseId}/i485-ingestion/import-from-upload`, {
     method: "POST",
-    body: JSON.stringify(payload ?? {}),
+    body: "{}",
   });
 }
 
-export function importI485FromCaseData(caseId: string, payload?: { overwrite?: boolean }) {
+export function importI485FromCaseData(caseId: string) {
   return apiFetch<I485CaseDataImportResponse>(`/api/v1/cases/${caseId}/i485-ingestion/import-from-case`, {
     method: "POST",
-    body: JSON.stringify(payload ?? {}),
+    body: "{}",
   });
 }
 
@@ -322,10 +298,10 @@ export function getI485FormFillPreview(caseId: string) {
   return apiFetch<I485FormFillPreview>(`/api/v1/cases/${caseId}/i485-ingestion/form-fill-preview`);
 }
 
-export function generateI485Pdf(caseId: string, payload?: { allow_incomplete?: boolean }) {
+export function generateI485Pdf(caseId: string) {
   return apiFetch<I485PdfGenerateResponse>(`/api/v1/cases/${caseId}/i485-ingestion/generate-pdf`, {
     method: "POST",
-    body: JSON.stringify(payload ?? { allow_incomplete: true }),
+    body: JSON.stringify({ allow_incomplete: true }),
   });
 }
 
@@ -342,22 +318,22 @@ export function saveFormPage(
   formKey: string,
   pageId: string,
   answers: Record<string, unknown>,
-  manualFlags?: Record<string, unknown>,
+  manualFlags: Record<string, unknown>,
 ) {
   return apiFetch<FormIngestionState>(`/api/v1/cases/${caseId}/forms/${formKey}/ingestion/page`, {
     method: "POST",
     body: JSON.stringify({
       page_id: pageId,
       answers,
-      manual_flags: manualFlags ?? {},
+      manual_flags: manualFlags,
     }),
   });
 }
 
-export function importFormFromCaseData(caseId: string, formKey: string, payload?: { overwrite?: boolean }) {
+export function importFormFromCaseData(caseId: string, formKey: string) {
   return apiFetch<FormImportResponse>(`/api/v1/cases/${caseId}/forms/${formKey}/ingestion/import-from-case`, {
     method: "POST",
-    body: JSON.stringify(payload ?? {}),
+    body: "{}",
   });
 }
 
@@ -365,10 +341,10 @@ export function getFormFillPreview(caseId: string, formKey: string) {
   return apiFetch<FormFillPreview>(`/api/v1/cases/${caseId}/forms/${formKey}/ingestion/form-fill-preview`);
 }
 
-export function generateFormPdf(caseId: string, formKey: string, payload?: { allow_incomplete?: boolean }) {
+export function generateFormPdf(caseId: string, formKey: string) {
   return apiFetch<FormPdfGenerateResponse>(`/api/v1/cases/${caseId}/forms/${formKey}/ingestion/generate-pdf`, {
     method: "POST",
-    body: JSON.stringify(payload ?? { allow_incomplete: true }),
+    body: JSON.stringify({ allow_incomplete: true }),
   });
 }
 
@@ -377,11 +353,10 @@ export function generatePacketAssembly(
   payload: {
     state_code?: string | null;
     carrier?: "usps" | "private";
-    include_upload_ids?: string[] | null;
     include_supporting_evidence?: boolean;
     include_generated_forms?: boolean;
     allow_incomplete?: boolean;
-    g1450_payment?: Omit<G1450GeneratePayload, "selected_checklist_codes">;
+    g1450_payment?: G1450GeneratePayload;
     g1650_payment?: G1650BankDetails;
     g1450_selected_checklist_codes?: string[] | null;
   },

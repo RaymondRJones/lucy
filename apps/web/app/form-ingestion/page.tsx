@@ -6,5 +6,5 @@ export default async function FormIngestionPage({
   searchParams: Promise<{ caseId?: string; form?: string }>;
 }) {
   const params = await searchParams;
-  return <FormIngestionWorkspace initialCaseId={params.caseId} initialFormKey={params.form} />;
+  return <FormIngestionWorkspace key={params.form} initialCaseId={params.caseId} initialFormKey={params.form} />;
 }

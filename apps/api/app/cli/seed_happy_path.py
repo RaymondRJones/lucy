@@ -23,9 +23,9 @@ from app.models.entities import (
 )
 from app.services.checklist import generate_checklist
 from app.services.form_ingestion import get_form_state, save_form_page_answers
-from app.services.form_pdf import DEFAULT_FORM_OUTPUT_DIR, generate_form_pdf
+from app.services.form_pdf import generate_form_pdf
 from app.services.i485 import get_i485_state, save_i485_page_answers
-from app.services.i485_pdf import DEFAULT_I485_OUTPUT_DIR, DEFAULT_I485_TEMPLATE_PATH, generate_i485_pdf
+from app.services.i485_pdf import generate_i485_pdf
 from app.services.intake import upsert_intake_step
 from app.services.prescreen import save_prescreen_answers
 from app.services.qa import run_qa
@@ -169,7 +169,7 @@ SUPPLEMENTAL_OVERRIDES: dict[str, dict[str, Any]] = {
         "i864_household_members_combining_income_count": 0,
         "employment_status": "employed",
         "petitioner_current_occupation": "Engineer",
-        "i864_filed_recent_tax_return": True,
+        "i864_filed_three_recent_tax_returns": True,
         "i864_tax_year_1": 2025,
         "i864_tax_year_2": 2024,
         "i864_tax_year_3": 2023,
@@ -188,8 +188,10 @@ PRESCREEN_ANSWERS: dict[str, Any] = {
     "relationship_spouse": True,
     "prior_immigration_denials": False,
     "criminal_history": False,
+    "removal_history": False,
+    "last_entry_type": "visa_admitted",
     "intent_timing_snapshot": {
-        "married_before_entry": False,
+        "married_before_entry": True,
         "i130_pending_at_entry": False,
         "days_between_entry_and_filing": 200,
         "plans_changed_after_arrival": True,
@@ -248,16 +250,6 @@ def sample_answers() -> dict[str, Any]:
     return answers
 
 
-def _empty_value(answer_type: str) -> Any:
-    if answer_type == "boolean":
-        return False
-    if answer_type == "number":
-        return 0
-    if answer_type == "multi_select":
-        return []
-    return ""
-
-
 def _answer_for_question(form_key: str, question: dict[str, Any], sample: dict[str, Any]) -> Any:
     overrides = SUPPLEMENTAL_OVERRIDES.get(form_key, {})
     question_id = question["id"]
@@ -285,17 +277,11 @@ def _answer_for_question(form_key: str, question: dict[str, Any], sample: dict[s
         return options[0]["value"] if options else ""
     if question["answer_type"] == "country":
         return "United States" if "petitioner" in question_id else ""
-    return "Sample response" if question.get("required") else _empty_value(question["answer_type"])
+    return "Sample response" if question.get("required") else ""
 
 
 def _create_case(session: Session, case_name: str) -> CaseRecord:
-    case = CaseRecord(
-        case_name=case_name,
-        workflow_type="marriage_concurrent",
-        petitioner_email="jordan.petitioner@example.com",
-        beneficiary_email="avery.sample@example.com",
-        country_of_focus="CO",
-    )
+    case = CaseRecord(case_name=case_name, workflow_type="marriage_concurrent")
     session.add(case)
     session.commit()
     session.refresh(case)
@@ -323,9 +309,7 @@ def seed_supplemental_form(session: Session, case: CaseRecord, form_key: str, sa
 
 
 def _seed_base_intake(session: Session, case: CaseRecord, sample: dict[str, Any]) -> None:
-    payload = dict(sample)
-    payload.update(BASE_SAMPLE)
-    upsert_intake_step(session, case.id, "happy_path_sample", payload)
+    upsert_intake_step(session, case.id, "happy_path_sample", sample)
     save_prescreen_answers(session, case.id, PRESCREEN_ANSWERS)
 
 
@@ -337,23 +321,15 @@ def _seed_uploads(session: Session, case: CaseRecord) -> None:
     for code, filename, extracted_fields in UPLOADS:
         stored_filename = f"{case.id}-{filename}"
         stored_path = upload_dir / stored_filename
-        if not stored_path.exists():
-            write_seed_placeholder_pdf(
-                stored_path,
-                section=packet_section_for_checklist_code(code),
-                category="sample_upload",
-                label=filename,
-                code=code,
-            )
+        write_seed_placeholder_pdf(
+            stored_path,
+            section=packet_section_for_checklist_code(code),
+            category="sample_upload",
+            label=filename,
+            code=code,
+        )
 
-        existing = session.exec(
-            select(UploadedDocument).where(
-                UploadedDocument.case_id == case.id,
-                UploadedDocument.checklist_item_code == code,
-                UploadedDocument.original_filename == filename,
-            )
-        ).first()
-        upload = existing or UploadedDocument(case_id=case.id, checklist_item_code=code, original_filename=filename)
+        upload = UploadedDocument(case_id=case.id, checklist_item_code=code, original_filename=filename)
         upload.stored_filename = stored_filename
         upload.mime_type = "application/pdf"
         upload.file_size = stored_path.stat().st_size
@@ -384,13 +360,7 @@ def _generate_pdfs(session: Session, case: CaseRecord) -> dict[str, str | None]:
     generated: dict[str, str | None] = {}
     try:
         generated["i485"] = str(
-            generate_i485_pdf(
-                session=session,
-                case_id=case.id,
-                template_path=DEFAULT_I485_TEMPLATE_PATH,
-                output_dir=DEFAULT_I485_OUTPUT_DIR,
-                allow_incomplete=False,
-            ).output_path
+            generate_i485_pdf(session=session, case_id=case.id, allow_incomplete=False).output_path
         )
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - dev convenience output
         generated["i485"] = f"skipped: {exc}"
@@ -399,11 +369,7 @@ def _generate_pdfs(session: Session, case: CaseRecord) -> dict[str, str | None]:
         try:
             generated[form_key] = str(
                 generate_form_pdf(
-                    session=session,
-                    case_id=case.id,
-                    form_key=form_key,
-                    output_dir=DEFAULT_FORM_OUTPUT_DIR,
-                    allow_incomplete=False,
+                    session=session, case_id=case.id, form_key=form_key, allow_incomplete=False
                 ).output_path
             )
         except Exception as exc:  # noqa: BLE001  # pragma: no cover - dev convenience output
@@ -429,8 +395,6 @@ def main() -> None:
         _mark_applicable_checklist_complete(session, case)
         session.commit()
         qa_issues, qa_summary = run_qa(session, case.id)
-        _mark_applicable_checklist_complete(session, case)
-        session.commit()
 
         generated_pdfs = _generate_pdfs(session, case) if args.generate_pdfs else {}
         i485_state = get_i485_state(session, case.id)

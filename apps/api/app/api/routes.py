@@ -28,9 +28,9 @@ from app.content.uscis_requirements import GENERAL_USCIS_RULES, USCIS_REQUIREMEN
 from app.core.config import settings
 from app.db.session import get_session
 from app.models.entities import (
-    AuditLog,
     CaseChecklistItem,
     CaseRecord,
+    ChecklistProgressStatus,
     Invitation,
     MarriageRecord,
     PersonRecord,
@@ -41,7 +41,6 @@ from app.models.entities import (
 )
 from app.schemas.common import (
     CaseCreateRequest,
-    CaseDeletedRead,
     CaseRead,
     CaseUpdateRequest,
     ChecklistItemRead,
@@ -49,6 +48,7 @@ from app.schemas.common import (
     ChecklistResponse,
     CountryGuidanceRead,
     ExplanationContentRead,
+    FilesDeletedRead,
     FilingValidationCapabilitiesRead,
     FilingValidationRequest,
     FilingValidationResponseRead,
@@ -63,7 +63,6 @@ from app.schemas.common import (
     G1450GeneratedPdfRead,
     G1450GenerateRequest,
     G1450GenerateResponseRead,
-    G1450PaymentOptionRead,
     G1450PaymentOptionsRead,
     G1650GenerateRequest,
     I485CaseDataImportRequest,
@@ -93,6 +92,7 @@ from app.schemas.common import (
     QAIssueRead,
     QAResultsRead,
     QASummaryRead,
+    UploadConfirmedRead,
     UploadConfirmRequest,
     UploadedDocumentRead,
     UploadRequestCreate,
@@ -102,6 +102,7 @@ from app.schemas.common import (
 )
 from app.services import uploads as uploads_service
 from app.services.audit import log_action
+from app.services.case_debug import build_case_debug
 from app.services.case_removal import delete_case, delete_payment_files
 from app.services.checklist import generate_checklist, get_checklist
 from app.services.evidence_images import UploadLimitError, detect_upload_type
@@ -112,8 +113,9 @@ from app.services.form_ingestion import (
     import_form_answers_from_case_data,
     save_form_page_answers,
 )
-from app.services.form_pdf import generate_form_pdf
+from app.services.form_pdf import GeneratedFormPdf, generate_form_pdf
 from app.services.g1450 import (
+    G1450PacketPlan,
     generate_case_g1450_packet_from_payload,
     get_case_g1450_payment_options,
     validate_g1450_payload,
@@ -126,14 +128,13 @@ from app.services.i485 import (
     import_i485_answers_from_upload,
     save_i485_page_answers,
 )
-from app.services.i485_pdf import DEFAULT_I485_TEMPLATE_PATH, generate_i485_pdf
+from app.services.i485_pdf import DEFAULT_I485_TEMPLATE_PATH, GeneratedI485Pdf, generate_i485_pdf
 from app.services.intake import (
     apply_case_projection,
     check_case_values,
     get_case_steps,
     get_merged_case_intake,
     get_missing_fields,
-    merge_intake_state,
     normalize_country,
     upsert_intake_step,
 )
@@ -144,16 +145,62 @@ from app.services.uploads import create_upload_request, list_case_uploads, save_
 
 router = APIRouter()
 GENERATED_PDF_DIR = settings.generated_dir.resolve()
+REVIEW_FACT_BY_CHECKLIST_CODE = {
+    "review_current_fees": "reviewed_current_fees",
+    "review_form_editions": "reviewed_current_form_editions",
+}
 
 
-def _generated_pdf_download_url(case_id: UUID, path: Path) -> str:
+def _download_url(case_id: UUID, folder: str, path: Path) -> str:
     version = int(path.stat().st_mtime) if path.exists() else int(utcnow().timestamp())
-    return f"/api/v1/cases/{case_id}/generated-pdfs/{path.name}?v={version}"
+    return f"/api/v1/cases/{case_id}/{folder}/{path.name}?v={version}"
 
 
-def _packet_manifest_download_url(case_id: UUID, path: Path) -> str:
-    version = int(path.stat().st_mtime) if path.exists() else int(utcnow().timestamp())
-    return f"/api/v1/cases/{case_id}/packet-assembly/manifests/{path.name}?v={version}"
+def _pdf_result_fields(case_id: UUID, result: GeneratedI485Pdf | GeneratedFormPdf) -> dict[str, Any]:
+    return {
+        **vars(result),
+        "generated_pdf": str(result.output_path),
+        "download_url": _download_url(case_id, "generated-pdfs", result.output_path),
+        "template_pdf": str(result.template_path),
+    }
+
+
+def _record_payment_packet(
+    session: Session,
+    case_id: UUID,
+    action: str,
+    selected_checklist_codes: list[str] | None,
+    packet: G1450PacketPlan,
+) -> G1450GenerateResponseRead:
+    log_action(
+        session,
+        case_id,
+        action,
+        {
+            "selected_checklist_codes": selected_checklist_codes,
+            "generated_count": len(packet.generated),
+            "skipped_count": len(packet.skipped),
+            "total_authorized_amount": packet.total_authorized_amount,
+        },
+    )
+    session.commit()
+    return G1450GenerateResponseRead(
+        case_id=case_id,
+        generated=[
+            G1450GeneratedPdfRead(
+                checklist_code=result.checklist_code,
+                form_code=result.form_code,
+                filing_category=result.filing_category,
+                authorized_amount=result.authorized_amount,
+                generated_pdf=str(result.output_path),
+                download_url=_download_url(case_id, "generated-pdfs", result.output_path),
+            )
+            for result in packet.generated
+        ],
+        skipped=packet.skipped,
+        total_authorized_amount=packet.total_authorized_amount,
+        payment_note=packet.payment_note,
+    )
 
 
 def _supplemental_form_config_or_404(form_key: str) -> dict[str, Any]:
@@ -161,6 +208,10 @@ def _supplemental_form_config_or_404(form_key: str) -> dict[str, Any]:
         return get_supplemental_form_config(form_key)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Supported form not found") from exc
+
+
+def _locked_file_error(error: PermissionError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=uploads_service.locked_file_message(error))
 
 
 def _get_case_or_404(session: Session, case_id: UUID) -> CaseRecord:
@@ -240,19 +291,20 @@ def get_case(case_id: UUID, session: Session = Depends(get_session)):
 @router.patch("/cases/{case_id}", response_model=CaseRead)
 def update_case(case_id: UUID, payload: CaseUpdateRequest, session: Session = Depends(get_session)):
     case = _get_case_or_404(session, case_id)
-    for field, value in payload.model_dump(exclude_none=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(case, field, normalize_country(value) if field == "country_of_focus" else value)
     case.updated_at = utcnow()
     session.add(case)
-    log_action(session, case.id, "case.updated", payload.model_dump(exclude_none=True))
+    log_action(session, case.id, "case.updated", changes)
     session.commit()
     session.refresh(case)
     return _serialize_case(session, case)
 
 
-@router.delete("/cases/{case_id}", response_model=CaseDeletedRead)
+@router.delete("/cases/{case_id}", response_model=FilesDeletedRead)
 def remove_case(case_id: UUID, session: Session = Depends(get_session)):
-    return CaseDeletedRead(kept_files=delete_case(session, _get_case_or_404(session, case_id)))
+    return FilesDeletedRead(kept_files=delete_case(session, _get_case_or_404(session, case_id)))
 
 
 @router.delete("/cases/{case_id}/payment-files", response_model=PaymentFilesDeletedRead)
@@ -411,10 +463,20 @@ def update_checklist_item(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Checklist item not found")
     if payload.completion_status is not None:
         item.completion_status = payload.completion_status
+        if item.code in REVIEW_FACT_BY_CHECKLIST_CODE:
+            # Saved as a fact too, because recalculating the checklist sets these items from it.
+            merged = get_merged_case_intake(session, item.case_id)
+            facts = {fact: merged.get(fact) is True for fact in REVIEW_FACT_BY_CHECKLIST_CODE.values()}
+            facts[REVIEW_FACT_BY_CHECKLIST_CODE[item.code]] = (
+                payload.completion_status == ChecklistProgressStatus.complete.value
+            )
+            upsert_intake_step(session, item.case_id, "review_confirmations", facts)
     item.updated_at = utcnow()
     session.add(item)
     log_action(session, item.case_id, "checklist.updated", {"item_id": str(item.id), **payload.model_dump(exclude_none=True)})
     session.commit()
+    if item.code in REVIEW_FACT_BY_CHECKLIST_CODE:
+        refresh_case_review(session, item.case_id)
     session.refresh(item)
     return ChecklistItemRead.model_validate(item)
 
@@ -429,7 +491,7 @@ def request_upload(
     upload = create_upload_request(session, case_id, payload)
     return UploadRequestRead(
         upload_id=upload.id,
-        upload_url=f"{settings.api_prefix}/uploads/{upload.id}/binary",
+        upload_url=f"/api/v1/uploads/{upload.id}/binary",
         max_upload_size_mb=settings.max_upload_size_mb,
     )
 
@@ -443,6 +505,11 @@ def upload_binary(
     upload = session.get(UploadedDocument, upload_id)
     if not upload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
+    if upload.upload_status != UploadStatus.requested.value:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This upload already has a file. Start a new upload to replace it.",
+        )
     max_size = settings.max_upload_size_mb * 1024 * 1024
     if (file.size or 0) > max_size:
         raise HTTPException(
@@ -457,16 +524,15 @@ def upload_binary(
     except UploadLimitError as exc:
         content_type, problem = None, str(exc)
     if content_type is None:
-        if upload.upload_status == UploadStatus.requested.value:
-            # Nothing was stored, so a leftover record would only look like a file.
-            uploads_service.delete_upload(session, upload)
+        # Nothing was stored, so a leftover record would only look like a file.
+        uploads_service.delete_upload(session, upload)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
 
     upload = save_upload_binary(session, upload, content, content_type, file.filename)
     return UploadedDocumentRead.model_validate(upload)
 
 
-@router.post("/uploads/{upload_id}/confirm", response_model=UploadedDocumentRead)
+@router.post("/uploads/{upload_id}/confirm", response_model=UploadConfirmedRead)
 def confirm_upload(
     upload_id: UUID,
     payload: UploadConfirmRequest,
@@ -481,10 +547,10 @@ def confirm_upload(
             detail="Upload binary is still missing. Send the file before confirming.",
         )
 
-    upload = uploads_service.confirm_upload(session, upload, payload)
+    kept_files = uploads_service.confirm_upload(session, upload, payload)
     refresh_case_review(session, upload.case_id)
     session.refresh(upload)
-    return UploadedDocumentRead.model_validate(upload)
+    return UploadConfirmedRead.model_validate(upload).model_copy(update={"kept_files": kept_files})
 
 
 @router.get("/cases/{case_id}/uploads", response_model=list[UploadedDocumentRead])
@@ -493,14 +559,15 @@ def list_uploads(case_id: UUID, session: Session = Depends(get_session)):
     return [UploadedDocumentRead.model_validate(upload) for upload in list_case_uploads(session, case_id)]
 
 
-@router.delete("/uploads/{upload_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/uploads/{upload_id}", response_model=FilesDeletedRead)
 def delete_upload(upload_id: UUID, session: Session = Depends(get_session)):
     upload = session.get(UploadedDocument, upload_id)
     if not upload:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found")
     case_id = upload.case_id
-    uploads_service.delete_upload(session, upload)
+    kept_files = uploads_service.delete_upload(session, upload)
     refresh_case_review(session, case_id)
+    return FilesDeletedRead(kept_files=kept_files)
 
 
 @router.post("/cases/{case_id}/qa/run", response_model=QAResultsRead)
@@ -564,7 +631,7 @@ def get_case_g1450_options(case_id: UUID, session: Session = Depends(get_session
         template_exists=settings.g1450_template_path.exists(),
         g1650_template_exists=settings.g1650_template_path.exists(),
         payment_note=G1450_PAYMENT_NOTE,
-        options=[G1450PaymentOptionRead(**option.__dict__) for option in options],
+        options=options,
     )
 
 
@@ -589,35 +656,9 @@ def generate_case_g1450_pdfs(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    log_action(
-        session,
-        case_id,
-        "g1450.generated",
-        {
-            "selected_checklist_codes": payload.selected_checklist_codes,
-            "generated_count": len(packet.generated),
-            "skipped_count": len(packet.skipped),
-            "total_authorized_amount": packet.total_authorized_amount,
-        },
-    )
-    session.commit()
-    return G1450GenerateResponseRead(
-        case_id=case_id,
-        generated=[
-            G1450GeneratedPdfRead(
-                checklist_code=result.checklist_code,
-                form_code=result.form_code,
-                filing_category=result.filing_category,
-                authorized_amount=result.authorized_amount,
-                generated_pdf=str(result.output_path),
-                download_url=_generated_pdf_download_url(case_id, result.output_path),
-            )
-            for result in packet.generated
-        ],
-        skipped=packet.skipped,
-        total_authorized_amount=packet.total_authorized_amount,
-        payment_note=packet.payment_note,
-    )
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
+    return _record_payment_packet(session, case_id, "g1450.generated", payload.selected_checklist_codes, packet)
 
 
 @router.post("/cases/{case_id}/g1650/generate", response_model=G1450GenerateResponseRead)
@@ -638,35 +679,9 @@ def generate_case_g1650_pdfs(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    log_action(
-        session,
-        case_id,
-        "g1650.generated",
-        {
-            "selected_checklist_codes": payload.selected_checklist_codes,
-            "generated_count": len(packet.generated),
-            "skipped_count": len(packet.skipped),
-            "total_authorized_amount": packet.total_authorized_amount,
-        },
-    )
-    session.commit()
-    return G1450GenerateResponseRead(
-        case_id=case_id,
-        generated=[
-            G1450GeneratedPdfRead(
-                checklist_code=result.checklist_code,
-                form_code=result.form_code,
-                filing_category=result.filing_category,
-                authorized_amount=result.authorized_amount,
-                generated_pdf=str(result.output_path),
-                download_url=_generated_pdf_download_url(case_id, result.output_path),
-            )
-            for result in packet.generated
-        ],
-        skipped=packet.skipped,
-        total_authorized_amount=packet.total_authorized_amount,
-        payment_note=packet.payment_note,
-    )
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
+    return _record_payment_packet(session, case_id, "g1650.generated", payload.selected_checklist_codes, packet)
 
 
 @router.get("/content/i485-questionnaire", response_model=I485QuestionnaireRead)
@@ -793,6 +808,8 @@ def generate_case_i485_pdf(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
     log_action(
         session,
         case_id,
@@ -805,27 +822,7 @@ def generate_case_i485_pdf(
         },
     )
     session.commit()
-    return I485PdfGenerateResponseRead(
-        case_id=result.case_id,
-        generated_pdf=str(result.output_path),
-        download_url=_generated_pdf_download_url(case_id, result.output_path),
-        template_pdf=str(result.template_path),
-        generation_status=result.generation_status,
-        ready_for_pdf_generation=result.ready_for_pdf_generation,
-        field_count=result.field_count,
-        text_field_count=result.text_field_count,
-        checkbox_field_count=result.checkbox_field_count,
-        mapped_question_count=result.mapped_question_count,
-        unmapped_answer_count=result.unmapped_answer_count,
-        missing_required_count=result.missing_required_count,
-        blocking_flag_count=result.blocking_flag_count,
-        outside_niche_flag_count=result.outside_niche_flag_count,
-        low_confidence_count=result.low_confidence_count,
-        warnings=result.warnings,
-        mapped_questions=result.mapped_questions,
-        unmapped_answered_questions=result.unmapped_answered_questions,
-        missing_template_fields=result.missing_template_fields,
-    )
+    return I485PdfGenerateResponseRead(**_pdf_result_fields(case_id, result))
 
 
 @router.get("/content/forms/{form_key}/questionnaire", response_model=FormQuestionnaireRead)
@@ -922,6 +919,8 @@ def generate_case_form_pdf(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
     log_action(
         session,
         case_id,
@@ -934,28 +933,7 @@ def generate_case_form_pdf(
         },
     )
     session.commit()
-    return FormPdfGenerateResponseRead(
-        case_id=result.case_id,
-        form_key=result.form_key,
-        generated_pdf=str(result.output_path),
-        download_url=_generated_pdf_download_url(case_id, result.output_path),
-        template_pdf=str(result.template_path),
-        generation_status=result.generation_status,
-        ready_for_pdf_generation=result.ready_for_pdf_generation,
-        field_count=result.field_count,
-        text_field_count=result.text_field_count,
-        checkbox_field_count=result.checkbox_field_count,
-        mapped_question_count=result.mapped_question_count,
-        unmapped_answer_count=result.unmapped_answer_count,
-        missing_required_count=result.missing_required_count,
-        blocking_flag_count=result.blocking_flag_count,
-        outside_niche_flag_count=result.outside_niche_flag_count,
-        low_confidence_count=result.low_confidence_count,
-        warnings=result.warnings,
-        mapped_questions=result.mapped_questions,
-        unmapped_answered_questions=result.unmapped_answered_questions,
-        missing_template_fields=result.missing_template_fields,
-    )
+    return FormPdfGenerateResponseRead(**_pdf_result_fields(case_id, result))
 
 
 @router.post("/cases/{case_id}/packet-assembly/generate", response_model=PacketAssemblyResponseRead)
@@ -988,6 +966,8 @@ def generate_case_packet_pdf(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise _locked_file_error(exc) from exc
 
     log_action(
         session,
@@ -1008,13 +988,14 @@ def generate_case_packet_pdf(
     return PacketAssemblyResponseRead(
         case_id=result.case_id,
         generated_pdf=str(result.output_path),
-        download_url=_generated_pdf_download_url(case_id, result.output_path),
+        download_url=_download_url(case_id, "generated-pdfs", result.output_path),
         manifest_json=str(result.manifest_path),
-        manifest_download_url=_packet_manifest_download_url(case_id, result.manifest_path),
+        manifest_download_url=_download_url(case_id, "packet-assembly/manifests", result.manifest_path),
         total_page_count=result.total_page_count,
         included_documents=result.included_documents,
         skipped_documents=result.skipped_documents,
         warnings=result.warnings,
+        missing_form_labels=result.missing_form_labels,
         mailing_recommendation=result.mailing_recommendation,
     )
 
@@ -1067,43 +1048,7 @@ def download_generated_pdf(case_id: UUID, filename: str, session: Session = Depe
 
 @router.get("/cases/{case_id}/debug")
 def get_case_debug(case_id: UUID, session: Session = Depends(get_session)):
-    case = _get_case_or_404(session, case_id)
-    people = list(session.exec(select(PersonRecord).where(PersonRecord.case_id == case_id)))
-    marriage = session.exec(select(MarriageRecord).where(MarriageRecord.case_id == case_id)).first()
-    steps = get_case_steps(session, case_id)
-    checklist = list(
-        session.exec(
-            select(CaseChecklistItem)
-            .where(CaseChecklistItem.case_id == case_id)
-            .order_by(CaseChecklistItem.sort_order.asc())
-        )
-    )
-    uploads = list_case_uploads(session, case_id)
-    issues = list(
-        session.exec(select(QAIssue).where(QAIssue.case_id == case_id).order_by(QAIssue.created_at.asc()))
-    )
-    audit_logs = list(
-        session.exec(
-            select(AuditLog).where(AuditLog.case_id == case_id).order_by(AuditLog.created_at.desc()).limit(50)
-        )
-    )
-    merged = merge_intake_state(steps)
-    return {
-        "case": case.model_dump(mode="json"),
-        "people": [person.model_dump(mode="json") for person in people],
-        "marriage": marriage.model_dump(mode="json") if marriage else None,
-        "intake": {
-            "steps": [step.model_dump(mode="json") for step in steps],
-            "merged": merged,
-            "missing_fields": get_missing_fields(merged),
-        },
-        "checklist": [item.model_dump(mode="json") for item in checklist],
-        "uploads": [upload.model_dump(mode="json") for upload in uploads],
-        "i485_ingestion": get_i485_state(session, case_id),
-        "i485_form_fill_preview": build_i485_form_fill_preview(session, case_id),
-        "qa_issues": [issue.model_dump(mode="json") for issue in issues],
-        "audit_logs": [entry.model_dump(mode="json") for entry in audit_logs],
-    }
+    return build_case_debug(session, _get_case_or_404(session, case_id))
 
 
 @router.get("/content/countries/{country_code}", response_model=CountryGuidanceRead)

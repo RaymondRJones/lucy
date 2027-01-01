@@ -13,13 +13,17 @@ from uuid import UUID
 
 from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, BooleanObject, DictionaryObject, NameObject
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.content.fee_schedule import G1450_FORM_FEES, G1450_PAYMENT_NOTE
 from app.models.entities import CaseChecklistItem, CaseRecord
+from app.schemas.common import G1450PaymentOptionRead
+from app.services.checklist import checklist_items
 from app.services.intake import get_merged_case_intake
 from app.services.pdf_fields import (
+    add_unit_fields,
     defined_appearance,
+    number_for_pdf,
     read_blank_template,
 )
 
@@ -55,23 +59,9 @@ class GeneratedG1450:
     output_path: Path
     authorized_amount: str
     template_path: Path
-    source_json_path: Path | None = None
     checklist_code: str | None = None
     form_code: str | None = None
     filing_category: str | None = None
-
-
-@dataclass(frozen=True)
-class G1450PaymentOption:
-    checklist_code: str
-    form_code: str
-    label: str
-    filing_category: str
-    paper_fee: str
-    source_url: str
-    verified_on: str
-    source_edition: str
-    is_payable: bool
 
 
 @dataclass(frozen=True)
@@ -108,10 +98,9 @@ def _format_amount(value: Any) -> str:
 
 def _parse_amount(value: Any) -> Decimal:
     try:
-        amount = Decimal(str(value).replace("$", "").replace(",", "").strip())
-    except (InvalidOperation, AttributeError) as exc:
+        return Decimal(str(value).replace("$", "").replace(",", "").strip())
+    except InvalidOperation as exc:
         raise ValueError("authorized_amount must be a valid dollar amount.") from exc
-    return amount
 
 
 def whole_dollar_amount(value: Any) -> str:
@@ -124,7 +113,7 @@ def whole_dollar_amount(value: Any) -> str:
 
 def split_name(full_name: str) -> tuple[str, str, str]:
     """Returns a full name split into its parts."""
-    parts = [part for part in full_name.strip().split() if part]
+    parts = full_name.split()
     if not parts:
         return "", "", ""
     if len(parts) == 1:
@@ -186,7 +175,6 @@ def _payload_with_case_requestor_name(
         return updated
     updated["applicant_name"] = requestor_name
     updated["applicant_name_parts"] = requestor_parts
-    updated.pop("signature_name", None)
     return updated
 
 
@@ -212,6 +200,14 @@ def _expiration(payload: dict[str, Any]) -> tuple[int, int]:
     return int(month), int(year) + 2000 if len(year) == 2 else int(year)
 
 
+def _daytime_phone(payload: dict[str, Any]) -> str:
+    raw = str(payload.get("daytime_phone_number") or "").strip()
+    phone = number_for_pdf("daytime_phone", raw, phone_box_length=15) or ""
+    if raw and not phone:
+        raise ValueError("The daytime phone number has too many digits for the form.")
+    return phone
+
+
 def validate_g1450_payload(payload: dict[str, Any], today: date | None = None) -> None:
     """Raises ValueError if card details are incomplete, expired, or cannot be a real card."""
     card_type = _required_string(payload, "credit_card_type").lower()
@@ -230,6 +226,7 @@ def validate_g1450_payload(payload: dict[str, Any], today: date | None = None) -
     security_code = _required_string(payload, "security_code")
     if not security_code.isdigit() or len(security_code) != code_length:
         raise ValueError(f"The security code must be {code_length} digits for {CARD_TYPE_NAMES[card_type]}.")
+    _daytime_phone(payload)
 
 
 def _card_chunks(card_number: str) -> list[str]:
@@ -248,22 +245,6 @@ def _billing_address(payload: dict[str, Any]) -> dict[str, str]:
         "state": str(raw.get("state") or "").strip(),
         "postal_code": str(raw.get("postal_code") or "").strip(),
     }
-
-
-def _unit_kind_and_number(street_2: str) -> tuple[str | None, str]:
-    normalized = street_2.strip()
-    if not normalized:
-        return None, ""
-    parts = normalized.split(maxsplit=1)
-    label = parts[0].lower().rstrip(".")
-    unit_number = parts[1] if len(parts) > 1 else normalized
-    if label in {"apt", "apartment"}:
-        return "CCHolderAptSteFlr_Unit[1]", unit_number
-    if label in {"ste", "suite"}:
-        return "CCHolderAptSteFlr_Unit[0]", unit_number
-    if label in {"fl", "floor"}:
-        return "CCHolderAptSteFlr_Unit[2]", unit_number
-    return "CCHolderAptSteFlr_Unit[1]", normalized
 
 
 def set_checkbox(writer: PdfWriter, field_name: str, appearance: NameObject) -> None:
@@ -302,9 +283,6 @@ def generate_g1450_pdf(
     template_path: Path,
     output_path: Path,
     amount_override: str | None = None,
-    checklist_code: str | None = None,
-    form_code: str | None = None,
-    filing_category: str | None = None,
 ) -> GeneratedG1450:
     """Writes a G-1450 from a local JSON file."""
     payload = load_card_payload(card_json_path)
@@ -313,10 +291,6 @@ def generate_g1450_pdf(
         template_path=template_path,
         output_path=output_path,
         amount_override=amount_override,
-        source_json_path=card_json_path,
-        checklist_code=checklist_code,
-        form_code=form_code,
-        filing_category=filing_category,
     )
 
 
@@ -326,7 +300,6 @@ def generate_g1450_pdf_from_payload(
     template_path: Path,
     output_path: Path,
     amount_override: str | None = None,
-    source_json_path: Path | None = None,
     checklist_code: str | None = None,
     form_code: str | None = None,
     filing_category: str | None = None,
@@ -348,7 +321,6 @@ def generate_g1450_pdf_from_payload(
     expiration = f"{expiration_month:02d}/{expiration_year}"
     selected_card = CARD_TYPE_APPEARANCES[_required_string(payload, "credit_card_type").lower()]
 
-    unit_field, unit_number = _unit_kind_and_number(billing["street_2"])
     text_values = {
         "FamilyName[0]": family_name,
         "GivenName[0]": given_name,
@@ -357,11 +329,10 @@ def generate_g1450_pdf_from_payload(
         "CCHolderGivenName[0]": cc_given_name,
         "CCHolderMiddleName[0]": cc_middle_name,
         "Pt1Line2b_StreetNumberName[0]": billing["street_1"],
-        "CCHolderAptSteFlrNumber[0]": unit_number,
         "CityOrTown[0]": billing["city"],
         "State[0]": billing["state"],
         "ZipCode[0]": billing["postal_code"],
-        "DaytimeTelephoneNumber[0]": str(payload.get("daytime_phone_number") or "").strip(),
+        "DaytimeTelephoneNumber[0]": _daytime_phone(payload),
         "Email[0]": str(payload.get("email") or "").strip(),
         "CreditCardNumber_1[0]": chunks[0],
         "CreditCardNumber_2[0]": chunks[1],
@@ -376,6 +347,16 @@ def generate_g1450_pdf_from_payload(
         # The form preprints ".00" after this field, so writing cents would print "675.00 .00".
         "AuthorizedPaymentAmt[0]": whole_dollar_amount(amount),
     }
+    unit_boxes: dict[str, str] = {}
+    add_unit_fields(
+        text_values=text_values,
+        checkbox_values=unit_boxes,
+        value=billing["street_2"],
+        apt_field="CCHolderAptSteFlr_Unit[1]",
+        ste_field="CCHolderAptSteFlr_Unit[0]",
+        flr_field="CCHolderAptSteFlr_Unit[2]",
+        number_field="CCHolderAptSteFlrNumber[0]",
+    )
 
     reader = read_blank_template(template_path).reader
     writer = PdfWriter()
@@ -385,13 +366,8 @@ def generate_g1450_pdf_from_payload(
     for page in writer.pages:
         writer.update_page_form_field_values(page, text_values, auto_regenerate=False)
     set_checkbox(writer, selected_card[0], selected_card[1])
-    if unit_field:
-        appearance = {
-            "CCHolderAptSteFlr_Unit[0]": NameObject("/ STE "),
-            "CCHolderAptSteFlr_Unit[1]": NameObject("/ APT "),
-            "CCHolderAptSteFlr_Unit[2]": NameObject("/ FLR "),
-        }[unit_field]
-        set_checkbox(writer, unit_field, appearance)
+    for unit_field, appearance in unit_boxes.items():
+        set_checkbox(writer, unit_field, NameObject(appearance))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("wb") as handle:
@@ -401,45 +377,31 @@ def generate_g1450_pdf_from_payload(
         output_path=output_path,
         authorized_amount=amount,
         template_path=template_path,
-        source_json_path=source_json_path,
         checklist_code=checklist_code,
         form_code=form_code,
         filing_category=filing_category,
     )
 
 
-def _case_or_error(session: Session, case_id: UUID) -> CaseRecord:
-    case = session.get(CaseRecord, case_id)
-    if not case:
-        raise ValueError(f"Case not found: {case_id}")
-    return case
-
-
 def payable_checklist_items(session: Session, case_id: UUID) -> list[CaseChecklistItem]:
     """Returns a case's checklist items that carry a fee."""
-    _case_or_error(session, case_id)
-    items = list(
-        session.exec(
-            select(CaseChecklistItem)
-            .where(CaseChecklistItem.case_id == case_id)
-            .order_by(CaseChecklistItem.sort_order.asc())
-        )
-    )
+    if not session.get(CaseRecord, case_id):
+        raise ValueError(f"Case not found: {case_id}")
     return [
         item
-        for item in items
+        for item in checklist_items(session, case_id)
         if item.code in G1450_FORM_FEES and item.applicability != "not_applicable"
     ]
 
 
-def get_case_g1450_payment_options(session: Session, case_id: UUID) -> list[G1450PaymentOption]:
+def get_case_g1450_payment_options(session: Session, case_id: UUID) -> list[G1450PaymentOptionRead]:
     """Returns the fees a case can pay and their amounts."""
     return [_payment_option_for_item(item) for item in payable_checklist_items(session, case_id)]
 
 
-def _payment_option_for_item(item: CaseChecklistItem) -> G1450PaymentOption:
+def _payment_option_for_item(item: CaseChecklistItem) -> G1450PaymentOptionRead:
     fee = G1450_FORM_FEES[item.code]
-    return G1450PaymentOption(
+    return G1450PaymentOptionRead(
         checklist_code=item.code,
         form_code=fee["form_code"],
         label=fee["label"],
@@ -459,7 +421,6 @@ def generate_case_g1450_packet(
     card_json_path: Path,
     template_path: Path,
     output_dir: Path,
-    selected_checklist_codes: list[str] | None = None,
 ) -> G1450PacketPlan:
     """Writes a case's G-1450 forms from a local JSON file."""
     payload = load_card_payload(card_json_path)
@@ -469,8 +430,6 @@ def generate_case_g1450_packet(
         payload=payload,
         template_path=template_path,
         output_dir=output_dir,
-        selected_checklist_codes=selected_checklist_codes,
-        source_json_path=card_json_path,
     )
 
 
@@ -482,7 +441,6 @@ def generate_case_g1450_packet_from_payload(
     template_path: Path,
     output_dir: Path,
     selected_checklist_codes: list[str] | None = None,
-    source_json_path: Path | None = None,
 ) -> G1450PacketPlan:
     """Writes a case's G-1450 forms from payment details."""
     return generate_case_payment_packet(
@@ -492,7 +450,6 @@ def generate_case_g1450_packet_from_payload(
         template_path=template_path,
         output_dir=output_dir,
         selected_checklist_codes=selected_checklist_codes,
-        source_json_path=source_json_path,
         generate_form=generate_g1450_pdf_from_payload,
         filename_suffix="g-1450",
     )
@@ -508,7 +465,6 @@ def generate_case_payment_packet(
     selected_checklist_codes: list[str] | None,
     generate_form: Callable[..., GeneratedG1450],
     filename_suffix: str,
-    source_json_path: Path | None = None,
 ) -> G1450PacketPlan:
     """Writes payment forms for the selected fees."""
     items = payable_checklist_items(session, case_id)
@@ -555,7 +511,6 @@ def generate_case_payment_packet(
                 template_path=template_path,
                 output_path=output_dir / filename,
                 amount_override=amount,
-                source_json_path=source_json_path,
                 checklist_code=item.code,
                 form_code=fee["form_code"],
                 filing_category=fee["filing_category"],

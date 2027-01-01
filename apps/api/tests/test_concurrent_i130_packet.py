@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from case_helpers import create_case, make_session
 from pypdf import PdfReader
 import pytest
 from test_g1650 import TEMPLATE, bank_payload
-from test_packet_assembly import add_checklist_item, add_confirmed_upload, create_case, make_session
+from test_packet_assembly import add_checklist_item, add_confirmed_upload
 
-from app.cli.seed_happy_path import seed_supplemental_form
-from app.cli.seed_packet_scenarios import SCENARIOS, _create_case, _scenario_answers
+from app.cli.seed_happy_path import _create_case, seed_supplemental_form
+from app.cli.seed_packet_scenarios import SCENARIOS, _scenario_answers
 from app.core.config import settings
 from app.services import form_readiness
 from app.services.checklist import generate_checklist
@@ -170,7 +171,7 @@ def test_seeded_concurrent_scenario_answers_are_on_the_standard_path(tmp_path, m
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
     session = make_session()
     scenario = next(item for item in SCENARIOS if item.slug == "ga-core-only")
-    case = _create_case(session, scenario, _scenario_answers(scenario))
+    case = _create_case(session, scenario.case_name)
     answers = _scenario_answers(scenario)
     for form_key in ("i130", "i130a"):
         seed_supplemental_form(session, case, form_key, answers)

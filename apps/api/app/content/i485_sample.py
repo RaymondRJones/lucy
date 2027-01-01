@@ -109,13 +109,13 @@ SAMPLE_I485_ANSWERS: dict[str, Any] = {
     "parent1_last_name": "Sample",
     "parent1_first_name": "Rosa",
     "parent1_middle_name": "Elena",
-    "parent1_name_at_birth": "Rosa Elena Sample",
+    "parent1_name_at_birth": "Sample, Rosa Elena",
     "parent1_date_of_birth": "1972-03-03",
     "parent1_country_of_birth": "Colombia",
     "parent2_last_name": "Sample",
     "parent2_first_name": "Carlos",
     "parent2_middle_name": "Luis",
-    "parent2_name_at_birth": "Carlos Luis Sample",
+    "parent2_name_at_birth": "Sample, Carlos Luis",
     "parent2_date_of_birth": "1970-11-20",
     "parent2_country_of_birth": "Colombia",
     "beneficiary_current_marital_status": "married",
@@ -208,16 +208,6 @@ def build_sample_i485_answers() -> dict[str, Any]:
             answers[question["id"]] = question["ideal_answer"]
         elif question["answer_type"] == "boolean":
             answers[question["id"]] = False
-        elif question["answer_type"] == "number":
-            answers[question["id"]] = 1
-        elif question["answer_type"] == "date":
-            answers[question["id"]] = "2000-01-01"
-        elif question["answer_type"] == "multi_select":
-            answers[question["id"]] = [question["options"][0]["value"]] if question.get("options") else []
-        elif question["answer_type"] == "select":
-            answers[question["id"]] = question["options"][0]["value"] if question.get("options") else ""
-        elif question["required"]:
-            answers[question["id"]] = "Sample response"
         else:
             answers[question["id"]] = ""
     return answers

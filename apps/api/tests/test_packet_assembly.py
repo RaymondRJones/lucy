@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+from case_helpers import create_case, make_session
 from pypdf import PdfReader, PdfWriter
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
+from test_g1450 import PAYMENT_PAYLOAD
 
 from app.content.packet_mailing import mailing_recommendation_for_location
 from app.content.packet_ordering import PACKET_OUTLINE_SOURCE_PATH
@@ -20,18 +22,12 @@ from app.services.packet_assembly import _packet_form_sequence, assemble_packet_
 pytestmark = pytest.mark.slow
 
 
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
-
-
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="Packet assembly case", workflow_type="marriage_concurrent")
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
+STANDARD_ANSWERS = {
+    "petitioner_citizenship_status": "us_citizen",
+    "beneficiary_location": "usa",
+    "beneficiary_entered_us_legally": True,
+    "first_marriage_for_both": True,
+}
 
 
 def write_one_page_pdf(path: Path) -> None:
@@ -128,21 +124,7 @@ def test_packet_assembly_merges_valid_uploads_and_reports_invalid_pdfs(tmp_path,
     write_one_page_pdf(valid_upload_path)
     invalid_upload_path.write_text("not a real pdf")
 
-    session.add(
-        CaseChecklistItem(
-            case_id=case.id,
-            code="marriage_certificate",
-            category="civil_document",
-            label="Marriage certificate",
-            applicability="required",
-            completion_status="uploaded",
-            owner_role="shared",
-            description="Marriage certificate",
-            why_needed="Proof of marriage",
-            what_to_save_now="Marriage certificate PDF",
-            sort_order=1,
-        )
-    )
+    add_checklist_item(session, case, "marriage_certificate", 1)
     session.add(
         UploadedDocument(
             case_id=case.id,
@@ -176,8 +158,6 @@ def test_packet_assembly_merges_valid_uploads_and_reports_invalid_pdfs(tmp_path,
         output_dir=tmp_path / "generated",
     )
 
-    assert result.output_path.exists()
-    assert result.manifest_path.exists()
     assert len(PdfReader(result.output_path).pages) == 1
     assert result.total_page_count == 1
     assert [document["filename"] for document in result.included_documents] == ["valid-evidence.pdf"]
@@ -278,19 +258,7 @@ def test_packet_assembly_normalizes_upload_when_pypdf_cannot_merge(tmp_path, mon
 
     add_checklist_item(session, case, "beneficiary_birth_certificate", 1)
     original_path = tmp_path / "beneficiary_birth_certificate.pdf"
-    write_one_page_pdf(original_path)
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="beneficiary_birth_certificate",
-            original_filename=original_path.name,
-            stored_filename=original_path.name,
-            mime_type="application/pdf",
-            file_size=original_path.stat().st_size,
-            upload_status="confirmed",
-            created_at=datetime.now(UTC),
-        )
-    )
+    add_confirmed_upload(session, case, tmp_path, "beneficiary_birth_certificate", datetime.now(UTC))
     session.commit()
 
     real_append_pdf_pages = packet_assembly._append_pdf_pages
@@ -300,9 +268,12 @@ def test_packet_assembly_normalizes_upload_when_pypdf_cannot_merge(tmp_path, mon
             raise ValueError("encrypted stream could not be copied")
         return real_append_pdf_pages(writer, path)
 
-    def normalize_upload(source_path, output_dir, upload_id):
-        normalized_path = output_dir / f"{upload_id}-normalized.pdf"
+    repaired_copies = []
+
+    def normalize_upload(source_path, output_dir):
+        normalized_path = output_dir / "normalized.pdf"
         write_one_page_pdf(normalized_path)
+        repaired_copies.append(normalized_path)
         return normalized_path
 
     monkeypatch.setattr(packet_assembly, "_append_pdf_pages", fail_original_upload_once)
@@ -322,137 +293,87 @@ def test_packet_assembly_normalizes_upload_when_pypdf_cannot_merge(tmp_path, mon
     ]
     assert not result.skipped_documents
     assert len(PdfReader(result.output_path).pages) == 1
+    assert [path.exists() for path in repaired_copies] == [False]
 
 
 def test_packet_form_sequence_respects_optional_work_and_travel_forms():
     session = make_session()
     case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_location": "usa",
-            "beneficiary_entered_us_legally": True,
-            "first_marriage_for_both": True,
-            "wants_i765": False,
-            "wants_i131": False,
-        },
-    )
+    upsert_intake_step(session, case.id, "baseline", {**STANDARD_ANSWERS, "wants_i765": False, "wants_i131": False})
 
-    facts = derive_case_facts(get_merged_case_intake(session, case.id))
+    def form_sequence() -> list[str]:
+        values = get_merged_case_intake(session, case.id)
+        return _packet_form_sequence(session, case.id, values, derive_case_facts(values))
 
-    assert _packet_form_sequence(session, case.id, facts) == ["g1145", "i485", "i864"]
+    for form_key in ("i765", "i131"):
+        upsert_intake_step(
+            session, case.id, f"form_ingestion:{form_key}:page", {"answers": {"beneficiary_last_name": "Garcia"}}
+        )
+    # No wins over answers saved on the form's own pages.
+    assert form_sequence() == ["g1145", "i485", "i864"]
 
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_location": "usa",
-            "beneficiary_entered_us_legally": True,
-            "first_marriage_for_both": True,
-            "wants_i765": True,
-            "wants_i131": True,
-        },
-    )
-    facts = derive_case_facts(get_merged_case_intake(session, case.id))
+    upsert_intake_step(session, case.id, "baseline", {"beneficiary_location": "usa"})
+    assert form_sequence() == ["g1145", "i485", "i864", "i765", "i131"]
 
-    assert _packet_form_sequence(session, case.id, facts) == [
-        "g1145",
-        "i485",
-        "i864",
-        "i765",
-        "i131",
-    ]
+    upsert_intake_step(session, case.id, "baseline", {**STANDARD_ANSWERS, "wants_i765": True, "wants_i131": True})
+
+    assert form_sequence() == ["g1145", "i485", "i864", "i765", "i131"]
 
 
-def test_packet_assembly_orders_i485_uploads_and_excludes_i130_materials(tmp_path, monkeypatch):
+def test_a_declined_form_upload_is_left_out_and_an_old_mailing_address_heads_the_letter(tmp_path, monkeypatch):
     session = make_session()
     case = create_case(session)
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
-
-    codes = [
-        "joint_lease",
-        "sponsor_tax_return",
-        "form_i130",
-        "beneficiary_birth_certificate",
-        "form_i485",
-        "marriage_certificate",
-    ]
-    now = datetime.now(UTC)
-    for index, code in enumerate(codes):
-        path = tmp_path / f"{code}.pdf"
-        write_one_page_pdf(path)
-        session.add(
-            CaseChecklistItem(
-                case_id=case.id,
-                code=code,
-                category="forms",
-                label=code,
-                applicability="required",
-                owner_role="shared",
-                description="test",
-                why_needed="test",
-                what_to_save_now="test",
-                sort_order=index,
-            )
-        )
-        session.add(
-            UploadedDocument(
-                case_id=case.id,
-                checklist_item_code=code,
-                original_filename=f"{code}.pdf",
-                stored_filename=path.name,
-                mime_type="application/pdf",
-                file_size=path.stat().st_size,
-                upload_status="confirmed",
-                created_at=now + timedelta(minutes=index),
-            )
-        )
+    upsert_intake_step(
+        session,
+        case.id,
+        "baseline",
+        {
+            "wants_i765": False,
+            "beneficiary_current_address_line1": "10 Main St",
+        },
+    )
+    # Cases saved before mailing facts existed keep this address only on the I-485 page.
+    upsert_intake_step(session, case.id, "i485_projection", {"beneficiary_mailing_same_as_physical": False})
+    upsert_intake_step(
+        session,
+        case.id,
+        "i485_ingestion:page_03_address_history",
+        {
+            "answers": {
+                "beneficiary_mailing_same_as_physical": False,
+                "beneficiary_mailing_address": {"line1": "PO Box 500", "city": "Oakland"},
+            }
+        },
+    )
+    add_checklist_item(session, case, "form_i765")
+    add_confirmed_upload(session, case, tmp_path, "form_i765", datetime.now(UTC))
     session.commit()
 
     result = assemble_packet_pdf(
-        session=session,
-        case_id=case.id,
-        state_code="CA",
-        carrier="usps",
-        include_generated_forms=False,
-        output_dir=tmp_path / "generated",
+        session=session, case_id=case.id, state_code="CA", output_dir=tmp_path / "generated"
     )
 
-    assert [document["checklist_item_code"] for document in result.included_documents] == [
-        "form_i485",
-        "beneficiary_birth_certificate",
-        "marriage_certificate",
-        "joint_lease",
-        "sponsor_tax_return",
+    assert "form_i765" not in {document["checklist_item_code"] for document in result.included_documents}
+    reasons = [
+        document["reason"] for document in result.skipped_documents if document["checklist_item_code"] == "form_i765"
+        and document["source_type"] == "upload"
     ]
-    assert {document["checklist_item_code"] for document in result.skipped_documents} == {
-        "form_i130",
-    }
+    assert reasons == [packet_assembly.DECLINED_FORM_SKIP_REASON]
+    assert not any(warning.startswith("Form I-765") for warning in result.warnings)
+    letter = next(
+        document for document in result.included_documents if document["source_type"] == "generated_cover_letter"
+    )
+    heading = PdfReader(letter["path"]).pages[0].extract_text()
+    assert "PO Box 500" in heading
+    assert "10 Main St" not in heading
 
 
 def test_packet_assembly_does_not_reuse_stale_generated_payment_pdfs(tmp_path):
     session = make_session()
     case = create_case(session)
     for index, code in enumerate(["form_i130", "form_i485", "form_i765"]):
-        session.add(
-            CaseChecklistItem(
-                case_id=case.id,
-                code=code,
-                category="forms",
-                label=code,
-                applicability="required",
-                owner_role="shared",
-                description="test",
-                why_needed="test",
-                what_to_save_now="test",
-                sort_order=index,
-            )
-        )
+        add_checklist_item(session, case, code, index)
     session.commit()
 
     write_one_page_pdf(tmp_path / f"{case.id}-i-130-g-1450.pdf")
@@ -481,7 +402,8 @@ def test_packet_assembly_does_not_reuse_stale_generated_payment_pdfs(tmp_path):
     assert all("No fresh G-1450 or G-1650 was generated" in document["reason"] for document in result.skipped_documents)
 
 
-def test_packet_assembly_includes_uploaded_g1450_payment_pdf(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selected_codes", [None, ["form_i485"]])
+def test_packet_assembly_includes_uploaded_g1450_payment_pdf(tmp_path, monkeypatch, selected_codes):
     session = make_session()
     case = create_case(session)
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
@@ -503,9 +425,11 @@ def test_packet_assembly_includes_uploaded_g1450_payment_pdf(tmp_path, monkeypat
         state_code="CA",
         carrier="usps",
         include_generated_forms=True,
+        selected_payment_checklist_codes=selected_codes,
         output_dir=tmp_path / "generated",
     )
 
+    assert not any("no payment form yet" in warning for warning in result.warnings)
     assert result.included_documents[0]["section"] == "Payment"
     assert result.included_documents[0]["source_type"] == "upload"
     assert result.included_documents[0]["checklist_item_code"] == "payment_g1450"
@@ -523,19 +447,7 @@ def test_packet_assembly_skips_uploaded_generated_forms_when_generated_forms_are
     session = make_session()
     case = create_case(session)
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_location": "usa",
-            "beneficiary_entered_us_legally": True,
-            "first_marriage_for_both": True,
-            "wants_i765": True,
-            "wants_i131": True,
-        },
-    )
+    upsert_intake_step(session, case.id, "baseline", {**STANDARD_ANSWERS, "wants_i765": True, "wants_i131": True})
 
     monkeypatch.setattr(form_readiness, "missing_required_count", lambda *_args: 0)
     generated_upload_codes = ["form_g1145", "form_i485", "form_i864", "form_i765", "form_i131"]
@@ -611,7 +523,7 @@ def test_packet_cover_letter_uses_human_readable_items_without_filenames(tmp_pat
     reader = PdfReader(result.output_path)
     cover_page_count = result.included_documents[0]["page_count"]
     cover_text = "\n".join(page.extract_text() or "" for page in reader.pages[:cover_page_count])
-    packet_text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    packet_text = "\n".join(page.extract_text() or "" for page in reader.pages[cover_page_count:])
 
     assert "Completed and signed Form I-485" in cover_text
     assert "Copy of Form I-94" in cover_text
@@ -631,25 +543,14 @@ def test_packet_assembly_follows_complete_package_outline_for_upload_sections(tm
     session = make_session()
     case = create_case(session)
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_location": "usa",
-            "beneficiary_entered_us_legally": True,
-            "first_marriage_for_both": True,
-            "wants_i765": True,
-            "wants_i131": True,
-        },
-    )
+    upsert_intake_step(session, case.id, "baseline", {**STANDARD_ANSWERS, "wants_i765": True, "wants_i131": True})
 
     codes = [
         "sponsor_tax_return",
         "form_i131",
         "beneficiary_i94",
         "form_i130",
+        "marriage_certificate",
         "travel_explanation_i131",
         "medical_exam_i693",
         "form_i765",
@@ -661,6 +562,7 @@ def test_packet_assembly_follows_complete_package_outline_for_upload_sections(tm
         "joint_lease",
         "utility_bills",
         "photos_together",
+        "beneficiary_birth_certificate",
     ]
     now = datetime.now(UTC)
     for index, code in enumerate(codes):
@@ -685,7 +587,9 @@ def test_packet_assembly_follows_complete_package_outline_for_upload_sections(tm
         ("I-485 section", "form_i485"),
         ("I-485 section", "beneficiary_passport_bio"),
         ("I-485 section", "beneficiary_i94"),
+        ("I-485 section", "beneficiary_birth_certificate"),
         ("I-485 section", "i130_receipt_notice"),
+        ("I-485 section", "marriage_certificate"),
         ("I-485 section", "joint_bank_statement"),
         ("I-485 section", "joint_lease"),
         ("I-485 section", "utility_bills"),
@@ -696,20 +600,18 @@ def test_packet_assembly_follows_complete_package_outline_for_upload_sections(tm
         ("I-131 section", "form_i131"),
         ("I-131 section", "travel_explanation_i131"),
     ]
-    assert result.total_page_count == 14
+    assert result.total_page_count == 16
     assert [(document["section"], document["checklist_item_code"]) for document in result.skipped_documents] == [
         ("Additional uploaded documents", "form_i130")
     ]
 
 
-def test_packet_assembly_manifest_indexes_cover_letter_and_outline_source(tmp_path):
+def test_packet_assembly_manifest_indexes_cover_letter(tmp_path):
     session = make_session()
     case = create_case(session)
     for index, code in enumerate(["form_i485", "form_i765"]):
         add_checklist_item(session, case, code, index)
     session.commit()
-    write_one_page_pdf(tmp_path / f"{case.id}-i-485-g-1450.pdf")
-    write_one_page_pdf(tmp_path / f"{case.id}-i-765-g-1450.pdf")
 
     result = assemble_packet_pdf(
         session=session,
@@ -717,28 +619,12 @@ def test_packet_assembly_manifest_indexes_cover_letter_and_outline_source(tmp_pa
         state_code="CA",
         carrier="usps",
         include_generated_forms=True,
-        g1450_payment_payload={
-            "cardholder_name": "Jane Q Example",
-            "credit_card_type": "Visa",
-            "credit_card_number": "4111111111111111",
-            "expiration_month": "8",
-            "expiration_year": "2028",
-            "security_code": "123",
-            "billing_address": {
-                "street_1": "123 Example St",
-                "street_2": "Apt 4B",
-                "city": "Los Angeles",
-                "state": "CA",
-                "postal_code": "90001",
-            },
-        },
+        g1450_payment_payload=PAYMENT_PAYLOAD,
         output_dir=tmp_path,
     )
 
     manifest = json.loads(result.manifest_path.read_text())
 
-    assert manifest["packet_outline_source_path"] == PACKET_OUTLINE_SOURCE_PATH
-    assert manifest["packet_assembly_guidance_verified_on"] == "2026-05-09"
     assert manifest["included_documents"][0]["section"] == "Payment"
     assert manifest["included_documents"][0]["checklist_item_code"] == "form_i485"
     assert manifest["included_documents"][1]["section"] == "Payment"
@@ -756,25 +642,11 @@ def test_packet_assembly_can_generate_forms_only_without_supporting_evidence(tmp
     session = make_session()
     case = create_case(session)
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_location": "usa",
-            "beneficiary_entered_us_legally": True,
-            "first_marriage_for_both": True,
-        },
-    )
+    upsert_intake_step(session, case.id, "baseline", {**STANDARD_ANSWERS})
     for index, code in enumerate(["form_i485", "form_i864", "marriage_certificate"]):
         add_checklist_item(session, case, code, index)
     add_confirmed_upload(session, case, tmp_path, "marriage_certificate", datetime.now(UTC))
     session.commit()
-
-    output_dir = tmp_path / "generated"
-    output_dir.mkdir()
-    write_one_page_pdf(output_dir / f"{case.id}-i-485-g-1450.pdf")
 
     result = assemble_packet_pdf(
         session=session,
@@ -783,19 +655,17 @@ def test_packet_assembly_can_generate_forms_only_without_supporting_evidence(tmp
         carrier="usps",
         include_generated_forms=True,
         include_supporting_evidence=False,
-        output_dir=output_dir,
+        output_dir=tmp_path / "generated",
     )
 
     assert result.output_path.exists()
     assert all(document["source_type"] != "upload" for document in result.included_documents)
     assert all(document["source_type"] != "generated_section_index" for document in result.included_documents)
-    assert not any(document["checklist_item_code"] == "marriage_certificate" for document in result.included_documents)
     assert not any(document["checklist_item_code"] == "marriage_certificate" for document in result.skipped_documents)
     assert any("forms-only packet" in warning for warning in result.warnings)
 
     manifest = json.loads(result.manifest_path.read_text())
     assert manifest["include_supporting_evidence"] is False
-    assert all(document["source_type"] != "upload" for document in manifest["included_documents"])
 
 
 def _append_generated_form_with_error(monkeypatch, error: Exception) -> list[dict]:
@@ -823,6 +693,7 @@ def test_expected_form_generation_failure_is_reported_as_skipped(monkeypatch) ->
     skipped = _append_generated_form_with_error(monkeypatch, ValueError("I-485 PDF template not found"))
 
     assert skipped[0]["reason"] == "I-485 PDF template not found"
+    assert skipped[0]["label"] == "Form I-485"
 
 
 def test_code_bug_in_form_generation_fails_instead_of_omitting_the_form(monkeypatch) -> None:

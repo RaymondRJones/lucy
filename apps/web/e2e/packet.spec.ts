@@ -53,11 +53,7 @@ test("a packet with card details can be assembled and its payment files deleted"
   await page.goto(`/packet-assembly?caseId=${completeCaseId}`);
   await expect(page.getByRole("group", { name: "Fees to pay" }).getByRole("checkbox").first()).toBeChecked();
 
-  // PR #6 folds the card fields away until they are asked for.
-  const addCard = page.getByRole("button", { name: "Add card details" });
-  if (await addCard.isVisible()) {
-    await addCard.click();
-  }
+  await page.getByRole("button", { name: "Add card details" }).click();
   await page.getByLabel("Cardholder name").fill("Mia Example");
   await page.getByLabel("Card type").selectOption("Visa");
   // Stripe's published test number. It belongs to no real account.

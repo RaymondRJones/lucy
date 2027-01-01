@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import datetime
 import hashlib
 import logging
 from pathlib import Path
@@ -19,8 +19,17 @@ from app.content.uscis_requirements import USCIS_REQUIREMENT_BY_CHECKLIST_CODE
 from app.core.config import settings
 from app.models.entities import CaseRecord, IntakeResponse, OCRStatus, UploadedDocument, UploadStatus
 from app.services.checklist import generate_checklist
-from app.services.i485 import import_i485_answers_from_upload
-from app.services.intake import apply_case_projection, get_merged_case_intake, normalize_country
+from app.services.i485 import (
+    I485_PROJECTION_STEP,
+    import_i485_answers_from_case_data,
+    import_i485_answers_from_upload,
+)
+from app.services.intake import (
+    apply_case_projection,
+    get_merged_case_intake,
+    merge_intake_state,
+    normalize_country,
+)
 from app.services.qa import run_qa
 from app.services.upload_links import infer_satisfied_checklist_codes
 
@@ -28,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 DATE_RE = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b")
+I94_NUMBER_RE = re.compile(r"\d{9}[A-Z0-9]\d")
 INGESTED_INTAKE_KEYS = {
     "petitioner_first_name",
     "petitioner_middle_name",
@@ -87,14 +97,16 @@ def _clean_token(token: str) -> str:
 
 
 def _pdf_text(path: Path) -> str:
-    reader = PdfReader(path)
-    if reader.is_encrypted:
-        try:
+    try:
+        reader = PdfReader(path)
+        if reader.is_encrypted:
             reader.decrypt("")
-        except Exception as exc:  # noqa: BLE001 - unreadable uploads should still scan as empty text
-            logger.warning("Could not decrypt PDF during scan: %s", type(exc).__name__)
+        pages = list(reader.pages)
+    except Exception as exc:  # noqa: BLE001 - unreadable uploads should still scan as empty text
+        logger.warning("Could not open PDF during scan: %s", type(exc).__name__)
+        return ""
     parts: list[str] = []
-    for page_number, page in enumerate(reader.pages, start=1):
+    for page_number, page in enumerate(pages, start=1):
         try:
             parts.append(page.extract_text() or "")
         except Exception as exc:  # noqa: BLE001 - one malformed page should not fail the whole document
@@ -121,11 +133,17 @@ def _find_date_in_token(token: str) -> str | None:
 def _to_iso_date(value: str | None) -> str | None:
     if not value:
         return None
-    parts = value.split("/")
-    if len(parts) != 3:
+    try:
+        return datetime.strptime(value, "%m/%d/%Y").date().isoformat()
+    except ValueError:
         return None
-    month, day, year = parts
-    return date(int(year), int(month), int(day)).isoformat()
+
+
+def _add_i94_facts(payload: dict[str, Any], i94_number: str) -> None:
+    if I94_NUMBER_RE.fullmatch(i94_number):
+        payload["beneficiary_location"] = "usa"
+        payload["beneficiary_entered_us_legally"] = True
+        payload["beneficiary_i94_number"] = i94_number
 
 
 def _extract_form_edition(text: str) -> str | None:
@@ -140,16 +158,8 @@ def _strip_leading_label(token: str, label: str) -> str | None:
     return cleaned or None
 
 
-def _compact_history_entry(**values: Any) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in values.items()
-        if value not in (None, "", [], {})
-    }
-
-
 def _append_history_entry(entries: list[dict[str, Any]], **values: Any) -> None:
-    entry = _compact_history_entry(**values)
+    entry = {key: value for key, value in values.items() if value not in (None, "", [], {})}
     if any(
         entry.get(key)
         for key in ("line1", "line2", "city", "state", "zip", "country", "from", "to")
@@ -157,40 +167,29 @@ def _append_history_entry(entries: list[dict[str, Any]], **values: Any) -> None:
         entries.append(entry)
 
 
-def _build_person_name(first_name: Any, last_name: Any) -> str | None:
-    parts = [
-        str(part).strip()
-        for part in (first_name, last_name)
-        if part not in (None, "") and str(part).strip()
-    ]
-    return " ".join(parts) or None
-
-
-def _build_address_value(*parts: Any) -> str | None:
-    present = [
-        str(part).strip()
-        for part in parts
-        if part not in (None, "") and str(part).strip()
-    ]
-    return ", ".join(present) or None
+def _join_present(separator: str, *parts: Any) -> str | None:
+    return separator.join(str(part).strip() for part in parts if part is not None and str(part).strip()) or None
 
 
 def _enrich_verification_fields(fields: dict[str, Any]) -> None:
-    petitioner_name = _build_person_name(
+    petitioner_name = _join_present(
+        " ",
         fields.get("petitioner_first_name"),
         fields.get("petitioner_last_name"),
     )
     if petitioner_name:
         fields["petitioner_name"] = petitioner_name
 
-    beneficiary_name = _build_person_name(
+    beneficiary_name = _join_present(
+        " ",
         fields.get("beneficiary_first_name"),
         fields.get("beneficiary_last_name"),
     )
     if beneficiary_name:
         fields["beneficiary_name"] = beneficiary_name
 
-    beneficiary_current_address = _build_address_value(
+    beneficiary_current_address = _join_present(
+        ", ",
         fields.get("beneficiary_current_address_line1"),
         fields.get("beneficiary_current_address_line2"),
         fields.get("beneficiary_current_city"),
@@ -213,11 +212,7 @@ def _has_embedded_i130a(text: str) -> bool:
     return matches >= 3
 
 
-def _infer_language(path: Path, text: str) -> str:
-    lowered_name = path.name.lower()
-    lowered_text = text.lower()
-    if "translated" in lowered_name:
-        return "spanish"
+def _infer_language(text: str) -> str:
     spanish_markers = [
         "republic of colombia",
         "registro",
@@ -225,9 +220,8 @@ def _infer_language(path: Path, text: str) -> str:
         "fecha de expedición",
         "nombre",
     ]
-    if any(marker in lowered_text for marker in spanish_markers):
-        return "spanish"
-    return "english"
+    lowered_text = text.lower()
+    return "spanish" if any(marker in lowered_text for marker in spanish_markers) else "unknown"
 
 
 def _infer_mapping(path: Path, text: str = "") -> tuple[str | None, str, bool]:
@@ -250,10 +244,14 @@ def _infer_mapping(path: Path, text: str = "") -> tuple[str | None, str, bool]:
         return "form_g1145", "form_g1145", False
     if "i94" in lowered or "i-94" in lowered:
         return "beneficiary_i94", "identity_i94", False
+    if "birth" in lowered and "petitioner" in lowered:
+        # Only a U.S. birth certificate proves citizenship, and the file name does not say which it is.
+        return None, "civil_birth_record", "translated" in lowered
     if "birth" in lowered:
         return "beneficiary_birth_certificate", "civil_birth_record", "translated" in lowered
     if "passport photo" in lowered or "passport-photo" in lowered or "passport_photo" in lowered:
-        return "beneficiary_passport_photos", "passport_photos", False
+        owner = "petitioner" if "petitioner" in lowered else "beneficiary"
+        return f"{owner}_passport_photos", "passport_photos", False
     if "lease" in lowered:
         return "joint_lease", "housing_evidence", False
     if "employment_verification" in lowered:
@@ -298,10 +296,8 @@ def _extract_i130_payload(text: str) -> dict[str, Any]:
 
     i94_index = _find_index(tokens, "46.a. He or she arrived as a (Class of Admission):")
     if i94_index is not None and i94_index + 10 < len(tokens):
-        payload["beneficiary_location"] = "usa"
-        payload["beneficiary_entered_us_legally"] = True
         payload["beneficiary_current_immigration_status"] = _clean_token(tokens[i94_index + 1])
-        payload["beneficiary_i94_number"] = _clean_token(tokens[i94_index + 3])
+        _add_i94_facts(payload, _clean_token(tokens[i94_index + 3]))
         payload["beneficiary_last_arrival_date"] = _to_iso_date(_find_date_in_token(tokens[i94_index + 4]))
         payload["beneficiary_status_expires_on"] = _to_iso_date(_clean_token(tokens[i94_index + 8]))
         payload["beneficiary_passport_number"] = _clean_token(tokens[i94_index + 10])
@@ -366,18 +362,16 @@ def _extract_i485_payload(text: str) -> dict[str, Any]:
     payload: dict[str, Any] = {}
 
     base_index = _find_index(tokens, "Date of Birth (mm/dd/yyyy)3.")
-    if base_index is not None and base_index + 6 < len(tokens):
+    if base_index is not None and base_index + 7 < len(tokens):
         payload["beneficiary_last_name"] = _clean_token(tokens[base_index + 4])
         payload["beneficiary_first_name"] = _clean_token(tokens[base_index + 5])
         payload["beneficiary_middle_name"] = _clean_token(tokens[base_index + 6])
         payload["beneficiary_date_of_birth"] = _to_iso_date(_clean_token(tokens[base_index + 7]))
 
     i94_index = _find_index(tokens, "What is your current immigration status (if it has changed since your last arrival)?")
-    if i94_index is not None and i94_index + 34 < len(tokens):
-        payload["beneficiary_location"] = "usa"
-        payload["beneficiary_entered_us_legally"] = True
+    if i94_index is not None and i94_index + 41 < len(tokens):
         payload["beneficiary_current_immigration_status"] = _clean_token(tokens[i94_index + 32])
-        payload["beneficiary_i94_number"] = _clean_token(tokens[i94_index + 30])
+        _add_i94_facts(payload, _clean_token(tokens[i94_index + 30]))
         payload["beneficiary_status_expires_on"] = _to_iso_date(_clean_token(tokens[i94_index + 31]))
         payload["beneficiary_current_status_expires_on"] = _to_iso_date(_clean_token(tokens[i94_index + 34]))
         payload["beneficiary_current_address_line1"] = _clean_token(tokens[i94_index + 36])
@@ -386,7 +380,8 @@ def _extract_i485_payload(text: str) -> dict[str, Any]:
         payload["beneficiary_current_state"] = _clean_token(tokens[i94_index + 39])
         payload["beneficiary_current_zip"] = _clean_token(tokens[i94_index + 40])
         payload["beneficiary_address_since"] = _to_iso_date(_clean_token(tokens[i94_index + 41]))
-        payload["beneficiary_current_country"] = "United States"
+        if payload["beneficiary_current_address_line1"]:
+            payload["beneficiary_current_country"] = "United States"
 
     history_index = _find_index(tokens, "Have you resided at your current address for at least 5 years?")
     if history_index is not None and history_index + 35 < len(tokens):
@@ -474,7 +469,7 @@ def _extract_birth_certificate_payload(text: str) -> dict[str, Any]:
         year = "".join(birth_match.group(index) for index in range(1, 5))
         month = "".join(birth_match.group(index) for index in range(5, 7))
         day = "".join(birth_match.group(index) for index in range(7, 9))
-        payload["beneficiary_date_of_birth"] = f"{year}-{month}-{day}"
+        payload["beneficiary_date_of_birth"] = _to_iso_date(f"{month}/{day}/{year}")
         payload["beneficiary_city_of_birth"] = birth_match.group(9).title()
         payload["beneficiary_birth_department"] = birth_match.group(10).title()
         payload["beneficiary_country_of_birth"] = normalize_country(birth_match.group(11))
@@ -498,32 +493,25 @@ def _extract_document_fields(path: Path, text: str, checklist_item_code: str | N
     elif checklist_item_code == "beneficiary_birth_certificate":
         fields.update(_extract_birth_certificate_payload(text))
 
-    extra_codes: list[str] = []
     if checklist_item_code == "form_i130" and _has_embedded_i130a(text):
         fields["embedded_i130a_detected"] = True
-        extra_codes.append("form_i130a")
+        fields["satisfies_checklist_codes"] = ["form_i130a"]
 
     requirement = USCIS_REQUIREMENT_BY_CHECKLIST_CODE.get(checklist_item_code or "")
     if requirement and edition:
         fields["current_uscis_accepted_edition"] = requirement["accepted_edition"]
         fields["edition_matches_current_uscis_requirement"] = edition == requirement["accepted_edition"]
 
-    if checklist_item_code or extra_codes:
-        fields["satisfies_checklist_codes"] = infer_satisfied_checklist_codes(
-            checklist_item_code,
-            {"satisfies_checklist_codes": extra_codes},
-        )
-
     _enrich_verification_fields(fields)
     return fields
 
 
 def scan_document(path: Path) -> InferredDocument:
-    """Returns the type and extracted facts of one evidence file."""
-    text = _pdf_text(path) if path.suffix.lower() == ".pdf" else ""
+    """Returns the type and extracted facts of one evidence PDF."""
+    text = _pdf_text(path)
     checklist_item_code, document_type, has_translation = _infer_mapping(path, text)
-    document_language = _infer_language(path, text)
-    requires_translation = document_language != "english" and not has_translation
+    document_language = _infer_language(text)
+    requires_translation = document_language == "spanish" and not has_translation
     extracted_fields = _extract_document_fields(path, text, checklist_item_code)
     if checklist_item_code:
         extracted_fields["satisfies_checklist_codes"] = infer_satisfied_checklist_codes(
@@ -564,6 +552,16 @@ def _existing_ingested_uploads(session: Session, case_id: UUID) -> dict[str, Upl
     return mapped
 
 
+def _stored_file_is_shared(session: Session, upload: UploadedDocument) -> bool:
+    other = session.exec(
+        select(UploadedDocument.id).where(
+            UploadedDocument.stored_filename == upload.stored_filename,
+            UploadedDocument.id != upload.id,
+        )
+    ).first()
+    return other is not None
+
+
 def _store_upload(
     session: Session,
     case_id: UUID,
@@ -576,110 +574,55 @@ def _store_upload(
         source_path = path.relative_to(repo_root).as_posix()
     except ValueError:
         source_path = path.as_posix()
-    upload = existing_by_source_path.get(source_path)
-    stored_filename = f"{case_id}-{path.name}"
-    destination = settings.upload_dir / stored_filename
+    same_item_uploads = session.exec(
+        select(UploadedDocument).where(
+            UploadedDocument.case_id == case_id,
+            UploadedDocument.checklist_item_code == inferred.checklist_item_code,
+        )
+    ).all()
+    upload = existing_by_source_path.get(source_path) or UploadedDocument(
+        case_id=case_id,
+        original_filename=path.name,
+        version=len(same_item_uploads) + 1,
+    )
+    # Earlier imports gave files with the same name one shared copy.
+    if not upload.stored_filename or _stored_file_is_shared(session, upload):
+        upload.stored_filename = f"{upload.id}{path.suffix}"
+    destination = settings.upload_dir / upload.stored_filename
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, destination)
-    file_size = path.stat().st_size
-    checksum = _checksum(path)
 
-    version_count = len(
-        list(
-            session.exec(
-                select(UploadedDocument).where(
-                    UploadedDocument.case_id == case_id,
-                    UploadedDocument.checklist_item_code == inferred.checklist_item_code,
-                )
-            )
-        )
-    )
-
-    fields = dict(inferred.extracted_fields)
-    fields["source_path"] = source_path
-    fields["sha256"] = checksum
-
-    if upload:
-        upload.checklist_item_code = inferred.checklist_item_code
-        upload.original_filename = path.name
-        upload.stored_filename = stored_filename
-        upload.mime_type = "application/pdf"
-        upload.file_size = file_size
-        upload.upload_status = UploadStatus.confirmed.value
-        upload.ocr_status = OCRStatus.complete.value
-        upload.extraction_confidence = 0.9 if inferred.text else 0.4
-        upload.document_type = inferred.document_type
-        upload.document_language = inferred.document_language
-        upload.requires_translation = inferred.requires_translation
-        upload.has_translation = inferred.has_translation
-        upload.extracted_fields = fields
-    else:
-        upload = UploadedDocument(
-            case_id=case_id,
-            checklist_item_code=inferred.checklist_item_code,
-            original_filename=path.name,
-            stored_filename=stored_filename,
-            mime_type="application/pdf",
-            file_size=file_size,
-            upload_status=UploadStatus.confirmed.value,
-            ocr_status=OCRStatus.complete.value,
-            extraction_confidence=0.9 if inferred.text else 0.4,
-            document_type=inferred.document_type,
-            document_language=inferred.document_language,
-            requires_translation=inferred.requires_translation,
-            has_translation=inferred.has_translation,
-            version=max(1, version_count + 1),
-            extracted_fields=fields,
-        )
-        session.add(upload)
-        session.flush()
+    upload.checklist_item_code = inferred.checklist_item_code
+    upload.original_filename = path.name
+    upload.mime_type = "application/pdf"
+    upload.file_size = path.stat().st_size
+    upload.upload_status = UploadStatus.confirmed.value
+    upload.ocr_status = OCRStatus.complete.value
+    upload.extraction_confidence = 0.9 if inferred.text else 0.4
+    upload.document_type = inferred.document_type
+    upload.document_language = inferred.document_language
+    upload.requires_translation = inferred.requires_translation
+    upload.has_translation = inferred.has_translation
+    upload.extracted_fields = {**inferred.extracted_fields, "source_path": source_path, "sha256": _checksum(path)}
+    session.add(upload)
+    session.flush()
     return upload
 
 
-def _merge_payloads(payloads: list[dict[str, Any]]) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    for payload in payloads:
-        for key, value in payload.items():
-            if value not in (None, "", []):
-                merged[key] = value
-    return merged
-
-
 def _derive_intake_payload(documents: list[InferredDocument]) -> dict[str, Any]:
-    extracted = [
-        {
-            key: value
-            for key, value in document.extracted_fields.items()
-            if key in INGESTED_INTAKE_KEYS
-        }
+    payload = {
+        key: value
         for document in documents
-    ]
-    payload = _merge_payloads(extracted)
-    payload["wants_i765"] = any(document.checklist_item_code == "form_i765" for document in documents)
-    payload["wants_i131"] = any(document.checklist_item_code == "form_i131" for document in documents)
-    payload["has_joint_lease"] = any(document.checklist_item_code == "joint_lease" for document in documents)
-    payload["needs_translation"] = any(
-        document.requires_translation or document.has_translation for document in documents
-    )
-    if payload.get("beneficiary_country_of_birth"):
-        payload["country_of_focus"] = payload["beneficiary_country_of_birth"]
-    payload["household_size"] = payload.get("household_size") or 2
-    payload["beneficiary_location"] = payload.get("beneficiary_location") or "usa"
-    payload["beneficiary_entered_us_legally"] = payload.get("beneficiary_entered_us_legally", True)
-    payload["reviewed_current_fees"] = False
-    payload["reviewed_current_form_editions"] = all(
-        document.extracted_fields.get("edition_matches_current_uscis_requirement", True)
-        for document in documents
-        if document.checklist_item_code in USCIS_REQUIREMENT_BY_CHECKLIST_CODE
-    )
-
-    first_marriage_flags = [
-        payload.get("petitioner_first_marriage_detected"),
-        payload.get("beneficiary_first_marriage_detected"),
-    ]
-    if all(flag is True for flag in first_marriage_flags if flag is not None) and any(
-        flag is True for flag in first_marriage_flags
-    ):
+        for key, value in document.extracted_fields.items()
+        if key in INGESTED_INTAKE_KEYS and value not in (None, "", [])
+    }
+    codes = {document.checklist_item_code for document in documents}
+    for code, fact in (("form_i765", "wants_i765"), ("form_i131", "wants_i131"), ("joint_lease", "has_joint_lease")):
+        if code in codes:
+            payload[fact] = True
+    if any(document.requires_translation or document.has_translation for document in documents):
+        payload["needs_translation"] = True
+    if payload.get("petitioner_first_marriage_detected") and payload.get("beneficiary_first_marriage_detected"):
         payload["first_marriage_for_both"] = True
 
     payload.pop("petitioner_first_marriage_detected", None)
@@ -697,7 +640,6 @@ def _link_translation_pairs(documents: list[InferredDocument]) -> None:
             if (
                 document.checklist_item_code == "beneficiary_birth_certificate"
                 and not document.has_translation
-                and document.document_language != "english"
             ):
                 document.has_translation = True
                 document.requires_translation = False
@@ -709,18 +651,46 @@ def _link_translation_pairs(documents: list[InferredDocument]) -> None:
                 )
 
 
-def upsert_ingested_intake(session: Session, case_id: UUID, payload: dict[str, Any]) -> None:
-    """Saves facts extracted from evidence as an intake step."""
-    existing = session.exec(
+def upsert_ingested_intake(session: Session, case: CaseRecord, payload: dict[str, Any]) -> IntakeResponse:
+    """Saves facts extracted from evidence as an intake step that any saved answer overrides."""
+    step = session.exec(
         select(IntakeResponse).where(
-            IntakeResponse.case_id == case_id,
+            IntakeResponse.case_id == case.id,
             IntakeResponse.step_key == "ingested_documents",
         )
+    ).first() or IntakeResponse(case_id=case.id, step_key="ingested_documents")
+    step.payload = payload
+    # Later steps win, so dating the import to the case's creation puts every saved answer above it.
+    step.updated_at = case.created_at
+    session.add(step)
+    session.flush()
+    return step
+
+
+def _import_i485_around_saved_answers(session: Session, case_id: UUID, upload_id: UUID) -> dict[str, Any]:
+    projection = session.exec(
+        select(IntakeResponse).where(
+            IntakeResponse.case_id == case_id,
+            IntakeResponse.step_key == I485_PROJECTION_STEP,
+        )
     ).first()
-    if existing:
-        existing.payload = payload
-    else:
-        session.add(IntakeResponse(case_id=case_id, step_key="ingested_documents", payload=payload))
+    saved_at = projection.updated_at if projection else None
+    # Saved case facts go onto the I-485 first, so the document fills only what is still blank.
+    import_i485_answers_from_case_data(session, case_id)
+    result = import_i485_answers_from_upload(session, case_id, upload_id)
+    if projection:
+        # A new date would put older I-485 answers above newer ones saved elsewhere.
+        projection.updated_at = saved_at
+    return result
+
+
+def _kept_saved_answers(imported: IntakeResponse, merged: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    from_documents = merge_intake_state([imported])
+    return {
+        key: {"saved": merged.get(key), "document": from_documents[key]}
+        for key in imported.payload
+        if merged.get(key) != from_documents[key]
+    }
 
 
 def create_or_get_case(session: Session, case_id: UUID | None, case_name: str | None) -> CaseRecord:
@@ -757,27 +727,29 @@ def ingest_evidence_directory(
         stored_uploads.append(_store_upload(session, case.id, repo_root, path, document, existing_by_source_path))
 
     intake_payload = _derive_intake_payload(documents)
-    if "petitioner_first_name" in intake_payload and "beneficiary_first_name" in intake_payload and not case_name:
+    if (
+        not case_id
+        and not case_name
+        and "petitioner_first_name" in intake_payload
+        and "beneficiary_first_name" in intake_payload
+    ):
         case.case_name = (
             f"{intake_payload['petitioner_first_name']} & {intake_payload['beneficiary_first_name']} packet"
         )
-
-    upsert_ingested_intake(session, case.id, intake_payload)
-    apply_case_projection(session, case.id, get_merged_case_intake(session, case.id))
-    session.add(case)
+        session.add(case)
 
     i485_import_result: dict[str, Any] | None = None
-    i485_upload = next(
-        (
-            upload
-            for upload in stored_uploads
-            if upload.checklist_item_code == "form_i485" or upload.document_type == "form_i485"
-        ),
-        None,
-    )
+    i485_upload = next((upload for upload in stored_uploads if upload.checklist_item_code == "form_i485"), None)
     if i485_upload:
-        i485_import_result = import_i485_answers_from_upload(session, case.id, i485_upload.id)
-
+        # Facts from an earlier import are not saved answers.
+        upsert_ingested_intake(session, case, {})
+        i485_import_result = _import_i485_around_saved_answers(session, case.id, i485_upload.id)
+    imported_step = upsert_ingested_intake(session, case, intake_payload)
+    # New dates carry a time zone and stored ones do not, so reload them all before they are compared.
+    session.expire_all()
+    merged = get_merged_case_intake(session, case.id)
+    apply_case_projection(session, case.id, merged)
+    kept_saved_answers = _kept_saved_answers(imported_step, merged)
     session.commit()
 
     checklist_items, facts = generate_checklist(session, case.id)
@@ -791,7 +763,13 @@ def ingest_evidence_directory(
         "documents_scanned": len(documents),
         "matched_documents": matched,
         "unmatched_documents": unmatched,
+        "documents_without_text": [
+            path.relative_to(directory).as_posix()
+            for path, document in zip(pdf_paths, documents, strict=True)
+            if not document.text.strip()
+        ],
         "intake_payload": intake_payload,
+        "kept_saved_answers": kept_saved_answers,
         "facts": facts,
         "i485_import": {
             "imported_count": i485_import_result["imported_count"] if i485_import_result else 0,

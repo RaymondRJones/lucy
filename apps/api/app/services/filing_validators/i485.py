@@ -24,8 +24,9 @@ from app.services.filing_validators.shared import (
     template_unavailable_issue,
 )
 from app.services.i485 import build_i485_form_fill_preview, evaluate_i485_answers, get_i485_state
-from app.services.i485_pdf import I485PdfFieldPayload, build_i485_pdf_field_payload
+from app.services.i485_pdf import I485PdfFieldPayload, _template_button_choices, build_i485_pdf_field_payload
 from app.services.intake import get_merged_case_intake
+from app.services.pdf_fields import read_blank_template
 
 
 def _add_i485_answer_review_issues(
@@ -106,16 +107,10 @@ def _check_i485_field_mapping(*, answers: dict[str, Any], issues: list[dict[str,
             )
         )
 
-    mapped_answered_required_ids = {
-        entry["question_id"]
-        for entry in payload.mapped_questions
-        if value_is_answered(answers.get(entry["question_id"]))
-    }
+    mapped_ids = {entry["question_id"] for entry in payload.mapped_questions}
     for question in all_i485_questions():
         question_id = question["id"]
-        if not question.get("required") or not value_is_answered(answers.get(question_id)):
-            continue
-        if question_id in mapped_answered_required_ids:
+        if not question.get("required") or question_id in mapped_ids or not value_is_answered(answers.get(question_id)):
             continue
         issues.append(
             build_issue(
@@ -177,9 +172,6 @@ def _check_i485_answers_match_intake(
         if not isinstance(db_path, str) or not db_path.startswith("intake."):
             continue
         intake_key = db_path.removeprefix("intake.")
-        # Item 57 can count fewer people than the Form I-864 household size saved under the same key.
-        if intake_key == "household_size":
-            continue
         answer_value = answers.get(question["id"])
         intake_value = merged.get(intake_key)
         if not value_is_answered(answer_value) or not value_is_answered(intake_value):
@@ -207,8 +199,6 @@ def _check_i485_answers_match_intake(
 
 
 class I485FilingValidator:
-    form_code = "form_i485"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         state = get_i485_state(session, case_id)
         answers = state["answers"]
@@ -217,7 +207,8 @@ class I485FilingValidator:
         evaluation = evaluate_i485_answers(answers)
         merged = get_merged_case_intake(session, case_id)
         template_fields, template_error = inspect_template_fields(template_path)
-        payload = build_i485_pdf_field_payload(answers, template_fields)
+        button_choices = {} if template_error else _template_button_choices(read_blank_template(template_path).reader)
+        payload = build_i485_pdf_field_payload(answers, template_fields, button_choices)
 
         issues: list[dict[str, Any]] = []
         if template_error:

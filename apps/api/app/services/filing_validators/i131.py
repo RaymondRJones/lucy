@@ -10,23 +10,22 @@ from sqlmodel import Session
 
 from app.content.supplemental_forms import get_supplemental_form_config
 from app.models.entities import UploadedDocument
-from app.services.case_facts import value_is_answered
+from app.services.case_facts import valid_positive_integer, value_is_answered
 from app.services.filing_validators.shared import (
     append_cross_form_mismatch_issues,
     append_state_country_mismatch_issues,
     append_uploaded_document_mismatch_issues,
     build_issue,
-    confirmed_uploads,
     form_result,
     inspect_template_fields,
     intake_with_form_gaps_filled,
     template_unavailable_issue,
-    valid_positive_integer,
 )
 from app.services.form_ingestion import build_form_fill_preview, get_form_state
 from app.services.form_pdf import FormPdfFieldPayload, build_form_pdf_field_payload
 from app.services.i485 import get_i485_state
 from app.services.intake import derive_case_facts
+from app.services.uploads import confirmed_uploads
 
 
 def _check_i131_template_fields(*, issues: list[dict[str, Any]], pdf_payload: FormPdfFieldPayload) -> None:
@@ -143,14 +142,6 @@ def _check_i131_address_and_prior_documents(
     has_structured_address = all(
         value_is_answered(values.get(key))
         for key in (
-            "beneficiary_current_address_line1",
-            "beneficiary_current_city",
-            "beneficiary_current_state",
-            "beneficiary_current_zip",
-        )
-    ) or all(
-        value_is_answered(values.get(key))
-        for key in (
             "beneficiary_mailing_address_line1",
             "beneficiary_mailing_city",
             "beneficiary_mailing_state",
@@ -253,7 +244,6 @@ def _check_i131_cross_form_mismatches(
     append_cross_form_mismatch_issues(
         issues=issues,
         form_code="form_i131",
-        other_form_label="Form I-485",
         current_values=values,
         other_values=i485_answers,
         field_labels={
@@ -285,8 +275,6 @@ def _check_i131_cross_form_mismatches(
 
 
 class I131FilingValidator:
-    form_code = "form_i131"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = intake_with_form_gaps_filled(session, case_id, "i131")
         facts = derive_case_facts(merged)

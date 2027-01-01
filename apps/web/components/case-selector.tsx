@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { inputClass, labelClass } from "@/components/ui";
 import { listCases } from "@/lib/api";
@@ -24,7 +24,8 @@ function casePersonLabel(caseSummary: CaseSummary) {
   return caseSummary.case_name;
 }
 
-function displayCountry(value: string | null) {
+// Some saved facts hold a two-letter country code; show the country name instead.
+export function displayCountry(value: string | null | undefined) {
   if (!value) {
     return null;
   }
@@ -41,31 +42,26 @@ function displayCountry(value: string | null) {
   return value;
 }
 
-export function formatCaseSelectLabel(caseSummary: CaseSummary) {
-  const personLabel = casePersonLabel(caseSummary);
-  const context = [
+function formatCaseSelectLabel(caseSummary: CaseSummary) {
+  return [
+    casePersonLabel(caseSummary),
     displayCountry(caseSummary.country_of_focus),
-    caseSummary.readiness_label && caseSummary.readiness_label !== "Not started"
-      ? caseSummary.readiness_label
-      : null,
+    caseSummary.readiness_label !== "Not started" ? caseSummary.readiness_label : null,
   ]
     .filter(Boolean)
     .join(" \u00b7 ");
-  return [personLabel, context].filter(Boolean).join(" \u00b7 ");
 }
 
 export function CaseSelector({
   selectedCaseId,
   onSelect,
   disabled = false,
-  label = "Saved cases",
-  emptyLabel = "No saved cases found",
+  label,
 }: {
   selectedCaseId: string;
   onSelect: (caseSummary: CaseSummary) => void;
   disabled?: boolean;
-  label?: string;
-  emptyLabel?: string;
+  label: string;
 }) {
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -73,7 +69,6 @@ export function CaseSelector({
 
   useEffect(() => {
     let cancelled = false;
-    setIsLoading(true);
     listCases()
       .then((payload) => {
         if (!cancelled) {
@@ -97,9 +92,7 @@ export function CaseSelector({
     };
   }, []);
 
-  const selectedValue = useMemo(() => {
-    return cases.some((caseSummary) => caseSummary.id === selectedCaseId) ? selectedCaseId : "";
-  }, [cases, selectedCaseId]);
+  const selectedValue = cases.some((caseSummary) => caseSummary.id === selectedCaseId) ? selectedCaseId : "";
 
   function handleSelect(caseId: string) {
     const selectedCase = cases.find((caseSummary) => caseSummary.id === caseId);
@@ -117,7 +110,7 @@ export function CaseSelector({
         disabled={disabled || isLoading || !cases.length}
         className={inputClass}
       >
-        <option value="">{isLoading ? "Loading cases..." : cases.length ? "Choose a case" : emptyLabel}</option>
+        <option value="">{isLoading ? "Loading cases..." : cases.length ? "Choose a case" : "No saved cases found"}</option>
         {cases.map((caseSummary) => (
           <option key={caseSummary.id} value={caseSummary.id}>
             {formatCaseSelectLabel(caseSummary)}

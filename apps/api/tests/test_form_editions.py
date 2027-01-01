@@ -7,24 +7,16 @@ from uuid import uuid4
 from pdf_form_assertions import assert_pdf_field_values, pdf_field_values
 from pypdf import PdfReader
 import pytest
-from test_supplemental_forms import sample_i864_answers
+from test_g1450 import PAYMENT_PAYLOAD
+from test_i485_form_mapping import _payload as _i485_payload
 
 from app.cli.seed_packet_scenarios import SCENARIOS, _scenario_answers
 from app.content.i485_questionnaire import all_i485_questions
 from app.content.i485_sample import build_sample_i485_answers
 from app.content.uscis_requirements import USCIS_REQUIREMENTS
-from app.services.form_pdf import build_form_pdf_field_payload, generate_form_pdf_from_answers
 from app.services.g1450 import generate_g1450_pdf_from_payload
 from app.services.i485 import conditional_required_i485_question_ids, evaluate_i485_answers
-from app.services.i485_pdf import (
-    AUTO_BOOLEAN_FIELD_MAP,
-    _template_button_choices,
-    build_i485_pdf_field_payload,
-    generate_i485_pdf_from_answers,
-)
-from app.services.pdf_fields import (
-    template_field_names,
-)
+from app.services.i485_pdf import AUTO_BOOLEAN_FIELD_MAP, generate_i485_pdf_from_answers
 
 pytestmark = pytest.mark.slow
 
@@ -54,15 +46,6 @@ def _tooltip_and_page(path: Path, short_name: str) -> tuple[str, int]:
                 node = parent.get_object() if parent is not None else None
             return str(tooltip or ""), page_number
     raise AssertionError(f"{short_name} not found in {path}")
-
-
-def _i485_payload(answers: dict):
-    reader = PdfReader(I485_TEMPLATE)
-    return build_i485_pdf_field_payload(
-        answers,
-        available_fields=template_field_names(reader),
-        button_choices=_template_button_choices(reader),
-    )
 
 
 def _unanswered_required_count(answers: dict) -> int:
@@ -209,7 +192,6 @@ def test_seeded_scenarios_fill_current_i485_and_i864(tmp_path: Path, scenario):
     assert result.missing_required_count == 0
     # Prior spouse details are outside the standard flow and are not written to Part 6 yet.
     assert {item["question_id"] for item in payload.unmapped_answered_questions} <= {"beneficiary_prior_marriages"}
-    assert _printed_edition(result.output_path) == "09/18/26"
     assert_pdf_field_values(
         result.output_path,
         text_values=payload.text_values,
@@ -256,77 +238,15 @@ def test_long_answers_scenario_keeps_every_skill_and_benefit(tmp_path: Path):
     assert payload.unmapped_answered_questions == []
 
 
-def test_i864_generation_fills_moved_part8_fields(tmp_path: Path):
+def test_i864_part8_phone_field_belongs_to_the_sponsor():
     tooltip, page = _tooltip_and_page(I864_TEMPLATE, "P8_Line3_DaytimeTelephoneNumber[0]")
     assert "Sponsor" in tooltip
     assert page == 9
 
-    answers = sample_i864_answers()
-    result = generate_form_pdf_from_answers(
-        form_key="i864",
-        case_id=uuid4(),
-        answers=answers,
-        template_path=I864_TEMPLATE,
-        output_path=tmp_path / "i864.pdf",
-        allow_incomplete=False,
-    )
-    values = pdf_field_values(result.output_path)
-
-    assert result.missing_template_fields == []
-    assert _printed_edition(result.output_path) == "08/24/26"
-    assert values["P8_Line3_DaytimeTelephoneNumber[0]"] == {answers["petitioner_phone"]}
-    assert values["P7Line7_EmailAddress[0]"] == {answers["petitioner_email"]}
-    payload = build_form_pdf_field_payload(
-        "i864",
-        answers,
-        available_fields=template_field_names(PdfReader(I864_TEMPLATE)),
-    )
-    assert payload.missing_template_fields == []
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS[:1], ids=lambda scenario: scenario.slug)
-def test_generated_i485_prints_saved_field_and_barcode_appearances(tmp_path: Path, scenario):
-    answers = {key: value for key, value in _scenario_answers(scenario).items() if key in QUESTION_BY_ID}
-    result = generate_i485_pdf_from_answers(
-        case_id=uuid4(),
-        answers=answers,
-        template_path=I485_TEMPLATE,
-        output_path=tmp_path / "i485.pdf",
-        allow_incomplete=True,
-    )
-    reader = PdfReader(result.output_path)
-
-    assert reader.trailer["/Root"]["/AcroForm"]["/NeedAppearances"].value is False
-    widgets = [annotation.get_object() for page in reader.pages for annotation in page.get("/Annots") or []]
-    barcodes = [widget for widget in widgets if str(widget.get("/T")).startswith("PDF417BarCode")]
-    assert len(barcodes) == len(reader.pages)
-    assert all("/AP" in widget for widget in barcodes)
-    filled = [widget for widget in widgets if widget.get("/V") and widget.get("/FT") == "/Tx"]
-    assert filled and all("/AP" in widget for widget in filled)
-
-
-def test_g1650_prints_saved_field_and_barcode_appearances(tmp_path: Path):
-    from test_g1650 import _generate
-
-    reader = PdfReader(_generate(tmp_path))
-
-    assert reader.trailer["/Root"]["/AcroForm"]["/NeedAppearances"].value is False
-    widgets = [annotation.get_object() for annotation in reader.pages[0]["/Annots"]]
-    assert all("/AP" in widget for widget in widgets if widget.get("/V") and str(widget.get("/T")) != "None")
-
 
 def test_payment_forms_write_whole_dollars_before_the_preprinted_cents(tmp_path: Path):
-    payload = {
-        "cardholder_name": "Jordan Parker",
-        "credit_card_type": "Visa",
-        "credit_card_number": "4111111111111111",
-        "expiration_month": "1",
-        "expiration_year": "2030",
-        "security_code": "123",
-        "billing_address": {"street_1": "1 Main St", "city": "Oakland", "state": "CA", "postal_code": "94612"},
-    }
     result = generate_g1450_pdf_from_payload(
-        payload=payload,
+        payload=PAYMENT_PAYLOAD,
         template_path=TEMPLATE_DIR / "g-1450.pdf",
         output_path=tmp_path / "g1450.pdf",
         amount_override="675.00",

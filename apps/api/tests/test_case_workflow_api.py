@@ -5,16 +5,17 @@ from __future__ import annotations
 from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
+from uuid import UUID
 
+from case_helpers import make_session
 from fastapi.testclient import TestClient
+from pdf_form_assertions import pdf_field_values
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 import pytest
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.cli.seed_happy_path import (
-    UPLOADS,
     _create_case,
     _seed_base_intake,
     _seed_uploads,
@@ -27,10 +28,11 @@ from app.core.config import settings
 from app.db.session import get_session
 from app.main import app
 from app.models.entities import AuditLog, CaseRecord, MarriageRecord, QAIssue, UploadedDocument
-from app.services import form_readiness
+from app.services import form_readiness, packet_assembly
 from app.services import uploads as uploads_service
 from app.services.case_removal import CASE_TABLES
 from app.services.checklist import generate_checklist
+from app.services.evidence_images import image_to_letter_pdf, pdf_is_readable
 from app.services.filing_validation import validate_case_filings
 from app.services.form_ingestion import get_form_state, save_form_page_answers
 from app.services.g1450 import validate_g1450_payload
@@ -68,20 +70,15 @@ CARD = {
 
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    SQLModel.metadata.create_all(engine)
     (tmp_path / "uploads").mkdir()
     monkeypatch.setattr(settings, "upload_dir", tmp_path / "uploads")
-    with Session(engine) as database_session:
+    with make_session() as database_session:
         yield database_session
 
 
 @pytest.fixture
 def client(session: Session):
-    def override_get_session():
-        yield session
-
-    app.dependency_overrides[get_session] = override_get_session
+    app.dependency_overrides[get_session] = lambda: session
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -94,9 +91,9 @@ def _pdf_bytes() -> bytes:
     return output.getvalue()
 
 
-def _image_bytes(image_format: str, size: tuple[int, int] = (400, 200)) -> bytes:
+def _image_bytes(image_format: str) -> bytes:
     output = BytesIO()
-    Image.new("RGB", size, "red").save(output, image_format)
+    Image.new("RGB", (400, 200), "red").save(output, image_format)
     return output.getvalue()
 
 
@@ -113,11 +110,7 @@ def _send(client: TestClient, case_id: str, code: str, content: bytes, name: str
         f"{API}/cases/{case_id}/uploads/request",
         json={"checklist_item_code": code, "original_filename": name, "mime_type": mime},
     ).json()
-    return request["upload_id"], client.post(request_url(request), files={"file": (name, content, mime)})
-
-
-def request_url(request: dict) -> str:
-    return request["upload_url"]
+    return request["upload_id"], client.post(request["upload_url"], files={"file": (name, content, mime)})
 
 
 def _upload(client: TestClient, case_id: str, code: str, content: bytes, name: str, **confirm) -> str:
@@ -139,7 +132,7 @@ def _issue_codes(client: TestClient, case_id: str) -> set[str]:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("image_format", ["JPEG", "PNG"])
-def test_image_evidence_prints_as_a_letter_page(client, session, tmp_path, image_format):
+def test_image_evidence_prints_as_a_letter_page(client, session, image_format):
     case_id = _case(client)
     _upload(client, case_id, "marriage_certificate", _image_bytes(image_format), f"certificate.{image_format.lower()}")
 
@@ -157,8 +150,6 @@ def test_image_evidence_prints_as_a_letter_page(client, session, tmp_path, image
 
 
 def test_image_orientation_and_transparency_survive_printing(tmp_path):
-    from app.services.evidence_images import image_to_letter_pdf
-
     path = tmp_path / "photo.jpg"
     exif = Image.Exif()
     exif[0x0112] = 6
@@ -240,17 +231,12 @@ def _seed_complete_case(session: Session) -> CaseRecord:
 
 
 def test_case_is_ready_without_uploading_forms_lucy_generates(session):
-    case = _seed_complete_case(session)
-    for upload in session.exec(select(UploadedDocument)).all():
-        if (upload.checklist_item_code or "").startswith("form_"):
-            session.delete(upload)
-    session.commit()
+    case = _case_without_form_uploads(session)
 
     issues, summary = run_qa(session, case.id)
 
     assert [issue.code for issue in issues] == []
     assert summary["label"] == "Ready to print and assemble"
-    assert any(code.startswith("form_") for code, *_ in UPLOADS)
 
 
 def test_started_supplemental_form_reports_missing_and_risky_answers(client, session):
@@ -263,13 +249,144 @@ def test_started_supplemental_form_reports_missing_and_risky_answers(client, ses
     )
     client.post(f"{API}/cases/{case_id}/qa/run")
 
-    codes = _issue_codes(client, case_id)
-    assert "i864_missing_required_answers" in codes
-    assert "missing_form_i864" not in codes
-    assert any(code.endswith("_i864_only_principal_immigrant") for code in codes)
+    titles = {issue["code"]: issue["title"] for issue in client.get(f"{API}/cases/{case_id}/qa").json()["issues"]}
+    assert "i864_missing_required_answers" in titles
+    assert "missing_form_i864" not in titles
+    label = next(question["label"] for question in page["questions"] if question["id"] == "i864_only_principal_immigrant")
+    assert any(
+        code.endswith("_i864_only_principal_immigrant") and title.endswith(label) for code, title in titles.items()
+    )
 
 
-def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session, tmp_path):
+def test_case_details_can_be_cleared_but_the_name_cannot(client, session):
+    case_id = _case(client)
+    url = f"{API}/cases/{case_id}"
+    client.patch(url, json={"petitioner_email": "ana@example.com"})
+
+    cleared = client.patch(url, json={"petitioner_email": None})
+
+    assert cleared.json()["petitioner_email"] is None
+    assert cleared.json()["case_name"] == "Workflow case"
+    assert client.patch(url, json={"case_name": None}).status_code == 422
+
+
+def test_review_confirmations_survive_a_recalculation(client, session):
+    case_id = _case(client)
+    codes = ("review_current_fees", "review_form_editions")
+
+    def statuses() -> list[str]:
+        client.post(f"{API}/cases/{case_id}/checklist/generate")
+        return [_item_status(client, case_id, code) for code in codes]
+
+    def tick(code: str, status: str) -> None:
+        items = client.get(f"{API}/cases/{case_id}/checklist").json()["items"]
+        item_id = next(item["id"] for item in items if item["code"] == code)
+        saved = client.patch(f"{API}/checklist-items/{item_id}", json={"completion_status": status})
+        assert saved.json()["completion_status"] == status
+
+    for code in codes:
+        tick(code, "complete")
+    assert statuses() == ["complete", "complete"]
+    tick(codes[0], "not_started")
+    assert statuses() == ["not_started", "complete"]
+
+
+def test_an_upload_takes_only_one_file(client, session):
+    upload_id, _ = _send(client, _case(client), "joint_lease", _pdf_bytes(), "one.pdf")
+
+    second = client.post(f"{API}/uploads/{upload_id}/binary", files={"file": ("two.pdf", _pdf_bytes(), "application/pdf")})
+
+    assert second.status_code == 409
+    assert [path.name for path in settings.upload_dir.iterdir()] == [f"{upload_id}-one.pdf"]
+
+
+@pytest.mark.parametrize(
+    "body", [{"carrier": "FedEx Ground"}, {"g1450_payment": CARD, "g1450_selected_checklist_codes": []}]
+)
+def test_packet_request_rejects_an_unknown_carrier_and_a_card_without_fees(client, session, body):
+    response = client.post(f"{API}/cases/{_case(client)}/packet-assembly/generate", json={"state_code": "TX", **body})
+
+    assert response.status_code == 422
+
+
+@pytest.mark.slow
+def test_packet_without_fees_names_a_form_that_is_open_elsewhere(client, session, monkeypatch):
+    case_id = _case(client)
+
+    def locked(**_kwargs):
+        raise PermissionError(13, "Permission denied", f"{case_id}-i-485.pdf")
+
+    monkeypatch.setattr(packet_assembly, "generate_i485_pdf", locked)
+    response = client.post(
+        f"{API}/cases/{case_id}/packet-assembly/generate",
+        json={"state_code": "TX", "g1450_selected_checklist_codes": []},
+    )
+
+    assert response.status_code == 200
+    packet = response.json()
+    assert packet["missing_form_labels"] == ["Form I-485"]
+    assert any(warning.startswith("This packet is missing Form I-485.") for warning in packet["warnings"])
+    skipped = next(item for item in packet["skipped_documents"] if item["source_type"] == "generated_form")
+    assert f"{case_id}-i-485.pdf is open in another program" in skipped["reason"]
+    assert not any(item["section"] == "Payment" for item in packet["skipped_documents"])
+
+
+@pytest.mark.slow
+def test_payment_files_are_found_after_an_interrupted_or_blocked_packet(client, session, monkeypatch):
+    case_id = _case(client)
+    url = f"{API}/cases/{case_id}/packet-assembly/generate"
+    client.post(url, json={"state_code": "TX"})
+    packet = settings.generated_dir / f"{case_id}-full-packet.pdf"
+    single = settings.generated_dir / f"{case_id}-g-1450.pdf"
+    single.write_bytes(_pdf_bytes())
+
+    def stopped(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", str(packet))
+
+    monkeypatch.setattr(packet_assembly, "_write_manifest", stopped)
+    response = client.post(url, json={"state_code": "TX", "g1450_payment": CARD})
+    assert response.status_code == 409
+    assert f"{packet.name} is open in another program" in response.json()["detail"]
+
+    assert client.delete(f"{API}/cases/{case_id}/payment-files").json() == {"deleted_count": 2, "kept_files": []}
+    assert not packet.exists()
+    assert not single.exists()
+
+
+@pytest.mark.parametrize(("saved", "carried"), [(True, None), (False, False)])
+def test_an_answer_about_one_tax_year_is_not_a_yes_for_three(client, session, saved, carried):
+    case_id = _case(client)
+    page_id = next(
+        page["id"]
+        for page in get_supplemental_form_config("i864")["pages"]
+        if any(question["id"] == "i864_filed_three_recent_tax_returns" for question in page["questions"])
+    )
+    upsert_intake_step(
+        session, UUID(case_id), f"form_ingestion:i864:{page_id}", {"answers": {"i864_filed_recent_tax_return": saved}}
+    )
+    session.commit()
+
+    answers = client.get(f"{API}/cases/{case_id}/forms/i864/ingestion").json()["answers"]
+    assert answers.get("i864_filed_three_recent_tax_returns") is carried
+    assert "i864_filed_recent_tax_return" not in answers
+
+
+def test_routes_without_their_own_tests_answer(client):
+    case_id = _case(client)
+    case_url = f"{API}/cases/{case_id}"
+    item = client.post(f"{case_url}/checklist/generate").json()["items"][0]
+
+    assert client.patch(f"{API}/checklist-items/{item['id']}", json={"completion_status": "uploaded"}).json()["id"] == item["id"]
+    assert client.post(f"{case_url}/invite", json={"email": "spouse@example.com", "role": "beneficiary"}).is_success
+    assert client.post(f"{case_url}/intake/step", json={"step_key": "baseline", "payload": {"has_children": False}}).is_success
+    assert client.get(f"{case_url}/intake").json()["merged"]["has_children"] is False
+    assert client.post(f"{case_url}/intake/submit").status_code == 422  # Required answers are missing.
+    assert client.get(f"{case_url}/readiness").is_success
+    for path in ("countries/CO", "explanations", "uscis-requirements", "i485-questionnaire"):
+        assert client.get(f"{API}/content/{path}").json()
+
+
+def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session):
     case_id = _case(client)
     _upload(client, case_id, "form_i485", _pdf_bytes(), "signed-i485.pdf")
 
@@ -351,15 +468,6 @@ def test_a_stored_fraction_does_not_break_the_case_list(client, session):
     assert response.json()[0]["marriage"]["household_size"] is None
 
 
-def _field(path: Path, name: str) -> str | None:
-    for page in PdfReader(path).pages:
-        for annotation in page.get("/Annots") or []:
-            widget = annotation.get_object()
-            if widget.get("/T") == name:
-                return widget.get("/V")
-    raise AssertionError(name)
-
-
 def test_payment_form_keeps_two_word_family_names(client, session):
     case_id = _case(client)
 
@@ -367,12 +475,12 @@ def test_payment_form_keeps_two_word_family_names(client, session):
         f"{API}/cases/{case_id}/g1450/generate", json={**CARD, "selected_checklist_codes": ["form_i485"]}
     )
 
-    path = Path(response.json()["generated"][0]["generated_pdf"])
-    assert _field(path, "FamilyName[0]") == "Garcia Lopez"
-    assert _field(path, "GivenName[0]") == "Maria"
-    assert _field(path, "CCHolderFamilyName[0]") == "Ruiz Mora"
-    assert _field(path, "CCHolderGivenName[0]") == "Ana"
-    assert not _field(path, "MiddleName[0]")
+    values = pdf_field_values(Path(response.json()["generated"][0]["generated_pdf"]))
+    assert values["FamilyName[0]"] == {"Garcia Lopez"}
+    assert values["GivenName[0]"] == {"Maria"}
+    assert values["CCHolderFamilyName[0]"] == {"Ruiz Mora"}
+    assert values["CCHolderGivenName[0]"] == {"Ana"}
+    assert values["MiddleName[0]"] == {""}
 
 
 @pytest.mark.parametrize(
@@ -410,7 +518,7 @@ def test_packet_rejects_a_bad_card_instead_of_leaving_out_payment(client, sessio
 
 
 @pytest.mark.slow
-def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, tmp_path):
+def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session):
     case_id = _case(client)
     packet = client.post(
         f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX", "g1450_payment": CARD}
@@ -431,7 +539,7 @@ def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, 
 
 
 @pytest.mark.slow
-def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, tmp_path):
+def test_deleting_payment_files_keeps_a_packet_without_payment(client, session):
     case_id = _case(client)
     client.post(f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX"})
 
@@ -548,8 +656,6 @@ def test_packet_prints_only_the_newest_copy_of_a_form(session, tmp_path):
 
 
 def test_sixteen_bit_scans_keep_their_shading(tmp_path):
-    from app.services.evidence_images import image_to_letter_pdf
-
     path = tmp_path / "scan.png"
     Image.new("I;16", (200, 200), 32768).save(path)
     page = PdfReader(image_to_letter_pdf(path)).pages[0].images[0].image.convert("L")
@@ -601,8 +707,14 @@ def test_a_file_open_elsewhere_does_not_undo_a_deletion(client, session, monkeyp
         raise PermissionError("in use")
 
     monkeypatch.setattr(uploads_service.Path, "unlink", locked)
-    _upload(client, case_id, "joint_lease", _pdf_bytes(), "two.pdf", replace_existing=True)
+    upload_id, _ = _send(client, case_id, "joint_lease", _pdf_bytes(), "two.pdf")
+    confirmed = client.post(f"{API}/uploads/{upload_id}/confirm", json={"replace_existing": True}).json()
+    assert [Path(path).name.endswith("-one.pdf") for path in confirmed["kept_files"]] == [True]
     assert [item["original_filename"] for item in client.get(f"{API}/cases/{case_id}/uploads").json()] == ["two.pdf"]
+
+    other_id = _upload(client, case_id, "utility_bills", _pdf_bytes(), "bill.pdf")
+    deleted = client.delete(f"{API}/uploads/{other_id}").json()
+    assert [Path(path).name for path in deleted["kept_files"]] == [f"{other_id}-bill.pdf"]
 
     response = client.delete(f"{API}/cases/{case_id}")
     assert response.status_code == 200
@@ -622,8 +734,6 @@ def test_a_photo_cut_short_is_rejected(client, session):
 
 
 def test_a_pdf_with_a_page_that_cannot_be_copied_is_not_readable():
-    from app.services.evidence_images import pdf_is_readable
-
     content = _pdf_bytes()
     assert pdf_is_readable(BytesIO(content))
     assert not pdf_is_readable(BytesIO(content.replace(b"/Type /Page\n", b"/Type /Pagx\n", 1).replace(b"/Kids", b"/Kidz", 1)))
@@ -722,6 +832,20 @@ def test_low_income_keeps_a_complete_case_from_reading_ready(client, session):
         ({"annual_income": 22000, "spouse_us_military": True}, None),
         ({"annual_income": 30000, "petitioner_current_state": "Alaska"}, "important"),
         ({"annual_income": 30000, "petitioner_current_state": "California"}, None),
+        # The guideline follows where the sponsor lives, not where mail goes.
+        (
+            {
+                "annual_income": 30000,
+                "petitioner_current_state": "CA",
+                "i864_physical_same_as_mailing": False,
+                "petitioner_physical_address_line1": "1 Beach Rd",
+                "petitioner_physical_city": "Honolulu",
+                "petitioner_physical_state": "HI",
+                "petitioner_physical_zip": "96801",
+            },
+            "important",
+        ),
+        ({"annual_income": 30000, "household_size": "3.0"}, "important"),
     ],
 )
 def test_low_income_finding_follows_how_the_sponsor_qualifies(session, answers, severity):
@@ -835,8 +959,17 @@ def test_facts_written_differently_are_not_a_conflict(session):
 
 def test_a_separate_mailing_address_is_not_a_conflict(session):
     case = _case_without_form_uploads(session)
+    home = get_form_state(session, case.id, "i765")["answers"]
     mailing = {"address_line1": "PO Box 12", "city": "Berkeley", "zip": "94701"}
-    _answer_form(session, case, "i765", **{f"beneficiary_mailing_{key}": value for key, value in mailing.items()})
+    _answer_form(
+        session,
+        case,
+        "i765",
+        i765_physical_same_as_mailing=False,
+        beneficiary_physical_state=home["beneficiary_mailing_state"],
+        **{f"beneficiary_mailing_{key}": value for key, value in mailing.items()},
+        **{f"beneficiary_physical_{key}": home[f"beneficiary_mailing_{key}"] for key in mailing},
+    )
 
     assert _review(session, case) == ({}, READY)
 
@@ -926,6 +1059,49 @@ def test_saved_answers_are_compared_with_the_newest_upload(session):
     assert code in _review(session, case)[0]
     upload(2, married)
     assert code not in _review(session, case)[0]
+
+
+def test_an_old_form_upload_matters_only_while_the_packet_uses_it(session, monkeypatch):
+    case = _case_without_form_uploads(session)
+    fields = {"form_edition": "01/20/24", "signed": False}
+    upload = _add_form_upload(
+        session, case, "form_i765", "old.pdf", _pdf_bytes(), document_type="form_i765", extracted_fields=fields
+    )
+    assert _review(session, case) == ({}, READY)
+
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda _s, _c, key: 3 if key == "i765" else 0)
+    assert set(_review(session, case)[0]) == {f"outdated_form_edition_{upload.id}", f"missing_signature_{upload.id}"}
+
+
+@pytest.mark.parametrize(
+    ("saved", "uploaded", "matches"),
+    [("f1", "F-1", True), ("f1", "F-1 Student", True), ("esta_vwp", "WT", True), ("f1", "B-2", False)],
+)
+def test_status_spelling_is_not_a_mismatch(session, saved, uploaded, matches):
+    case = _create_case(session, "Status")
+    upsert_intake_step(session, case.id, "status", {"beneficiary_current_immigration_status": saved})
+    fields = {"beneficiary_current_immigration_status": uploaded}
+    upload = _add_form_upload(session, case, "form_i485", "i485.pdf", _pdf_bytes(), extracted_fields=fields)
+
+    codes = {issue.code for issue in run_qa(session, case.id)[0]}
+
+    code = f"intake_document_mismatch_beneficiary_current_immigration_status_{upload.id}"
+    assert (code not in codes) is matches
+
+
+def test_names_are_checked_against_the_newest_file_without_its_missing_middle_name(session):
+    case = _create_case(session, "Names")
+    names = {"petitioner_first_name": "Ana", "petitioner_middle_name": "Maria", "petitioner_last_name": "Ruiz"}
+    upsert_intake_step(session, case.id, "names", names)
+
+    def mismatches(version: int, **fields) -> bool:
+        name = f"{version}.pdf"
+        _add_form_upload(session, case, "form_i130", name, _pdf_bytes(), version=version, extracted_fields=fields)
+        return any("petitioner_name" in issue.code for issue in run_qa(session, case.id)[0])
+
+    assert mismatches(1, petitioner_name="Ana Perez")
+    assert not mismatches(2)
+    assert not mismatches(3, petitioner_name="Ana Ruiz")
 
 
 def test_upload_filename_from_the_client_cannot_leave_the_upload_folder_or_be_too_long(client: TestClient):

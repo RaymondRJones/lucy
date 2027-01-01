@@ -99,13 +99,10 @@ storage/generated/<case-id>-i-131-g-1450.pdf
 The exact list depends on the generated checklist. For example, I-765 and I-131 are only generated
 when those optional forms are applicable to the case.
 
-Lucy now exposes the same backend generator from `/packet-assembly`: load a case ID, choose the
-payable forms in the G-1450 modal, enter card details for that request, and open the generated PDFs from
-the result list. Case-based generation derives the applicant/petitioner/requestor name from case intake:
+The Print packet page uses the same generator and can also fill Form G-1650 for a bank payment. Case-based generation derives the applicant/petitioner/requestor name from case intake:
 I-485, I-765, and I-131 payment forms use the beneficiary; I-130 payment forms use the petitioner. The
 signature line is left blank because USCIS states a typewritten name is not an acceptable G-1450 signature
 (verified 2026-05-09 at https://www.uscis.gov/sites/default/files/document/forms/g-1450instr.pdf).
-The CLI path below remains useful for local debugging or repeatable fixture testing.
 
 Run packet mode with the latest case:
 
@@ -142,6 +139,9 @@ Choose the output path for single mode:
 ```bash
 npm run generate:g1450 -- --single --output storage/generated/i-485-g-1450.pdf
 ```
+
+With `--output`, no saved case is needed. **Delete payment files** does not find a file you named yourself,
+so delete it by hand after printing.
 
 ## Generate A Draft Form I-485 PDF
 
@@ -216,16 +216,17 @@ The seeded profiles cover:
 - Washington packet with a yes on I-485 Item 63 and a filled Item 64 benefit table
 - Colorado I-485-only packet with the I-130 already pending and a receipt notice
 
-Unless noted, profiles are concurrent filings with Forms I-130 and I-130A in the packet.
-
 - Illinois packet with long Item 57, Item 62, and Item 64 answers that continue in Part 14
 
+Unless noted, profiles are concurrent filings with Forms I-130 and I-130A in the packet.
+
 By default the command also runs packet assembly for every case and prints each packet URL, output PDF,
-page count, included/skipped counts, and USCIS lockbox result. To create the cases without generating
-the merged packets:
+page count, included/skipped counts, and USCIS lockbox result.
 
 Seeded upload PDFs are intentionally marked in the center with their packet section, checklist category,
 and `PLACEHOLDER` text so final packet previews do not contain visually blank evidence pages.
+
+To create the cases without generating the merged packets:
 
 ```bash
 npm run seed:packet-scenarios -- --no-generate-packets
@@ -278,12 +279,11 @@ The generator expects this shape:
 
 ```json
 {
-  "form": "G-1450",
   "cardholder_name": "Jane Q. Example",
   "credit_card_type": "Visa",
   "credit_card_number": "4111111111111111",
   "expiration_month": "08",
-  "expiration_year": "2028",
+  "expiration_year": "2090",
   "security_code": "123",
   "billing_address": {
     "street_1": "123 Example St",
@@ -295,9 +295,7 @@ The generator expects this shape:
   },
   "daytime_phone_number": "0000000123",
   "authorized_amount": "675.00",
-  "applicant_name": "Jane Q. Example",
-  "payer_relationship": "Self",
-  "date_signed": "2026-04-28"
+  "applicant_name": "Jane Q. Example"
 }
 ```
 
@@ -310,24 +308,15 @@ Supported `credit_card_type` values:
 
 ## Important Limitations
 
-- Packet mode calculates amounts from the local fee table in `apps/api/app/content/fee_schedule.py`.
-- The current local fee rows were verified against official USCIS Form G-1055, Fee Schedule, edition
-  `04/23/26`, on `2026-04-28`.
+- Packet mode takes amounts from `apps/api/app/content/fee_schedule.py`, which also records each source. Forms with no fee are
+  reported as skipped.
+- `FEE_SCHEDULE_EDITION` and `FEE_SCHEDULE_VERIFIED_ON` in that file say which edition of USCIS Form G-1055,
+  Fee Schedule, the local fee rows were checked against, and when.
 - Before mailing, re-confirm the current USCIS fee schedule or fee calculator for every form.
 - USCIS warns against combining multiple form fees into one payment when separate payments are
   required. Generate separate G-1450s when the final packet strategy calls for separate payments.
 - Review and sign the generated PDF before mailing. This tool is a local preparation aid, not a legal
   or filing guarantee.
-
-## Local Fee Rows Used By Packet Mode
-
-These rows are intentionally centralized so filing amounts are not duplicated around Lucy.
-
-- `I-130`: `$675.00`, general paper filing.
-- `I-485`: `$1,440.00`, general paper filing for an applicant over age 14.
-- `I-765`: `$260.00`, paper filing with a paid Form I-485 filed on or after April 1, 2024 and pending.
-- `I-131`: `$630.00`, paper-filed advance parole document for individuals inside the United States with pending Form I-485.
-- `I-130A`, `I-864`, `I-693`, and `G-1145`: tracked as `$0.00`, so packet mode reports them as skipped rather than generating payment forms.
 
 ## Clean The Database File
 

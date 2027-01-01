@@ -9,12 +9,12 @@ from uuid import UUID
 
 from sqlmodel import Session
 
-from app.content.i485_questionnaire import I485_QUESTIONNAIRE
+from app.cli.seed_happy_path import seed_i485
 from app.content.i485_sample import build_sample_i485_answers
 from app.db.session import create_db_and_tables, engine
 from app.models.entities import CaseRecord
 from app.services.checklist import generate_checklist
-from app.services.i485 import get_i485_state, save_i485_page_answers
+from app.services.i485 import get_i485_state
 from app.services.i485_pdf import DEFAULT_I485_OUTPUT_DIR, DEFAULT_I485_TEMPLATE_PATH, generate_i485_pdf
 from app.services.qa import run_qa
 
@@ -67,13 +67,7 @@ def main() -> None:
                 "or omit --case-id to create a separate sample case."
             )
 
-        for page in I485_QUESTIONNAIRE:
-            page_answers = {
-                question["id"]: answers[question["id"]]
-                for question in page["questions"]
-                if question["id"] in answers
-            }
-            save_i485_page_answers(session, case.id, page["id"], page_answers)
+        seed_i485(session, case, answers)
         session.commit()
 
         checklist_items, _ = generate_checklist(session, case.id)

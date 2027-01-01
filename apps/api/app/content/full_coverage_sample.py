@@ -45,13 +45,18 @@ MEDELLIN_ADDRESS = {
     "postal_code": "050021",
     "country": "Colombia",
 }
-PETITIONER_ADDRESS = {
-    "line1": "4127 Westheimer Road",
-    "line2": "Apt 1208",
-    "city": "Houston",
-    "state": "TX",
-    "zip": "77027",
-    "country": "United States",
+PETITIONER_ADDRESS = BENEFICIARY_CURRENT_ADDRESS
+GRUPO_ANDINO = {
+    "name": "Grupo Andino de Software SAS",
+    "occupation": "Software Developer",
+    "line1": "Carrera 43A 1-50",
+    "line2": "Piso 7",
+    "city": "Medellin",
+    "province": "Antioquia",
+    "postal_code": "050021",
+    "country": "Colombia",
+    "from": "2016-01-11",
+    "to": "2025-01-31",
 }
 
 FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
@@ -97,8 +102,6 @@ FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
     "beneficiary_status_expires_on": "2025-08-17",
     "beneficiary_current_immigration_status": "B-2 visitor",
     "beneficiary_current_status_expires_on": "2025-08-17",
-    "beneficiary_alien_crewman_visa": False,
-    "beneficiary_joined_vessel_or_aircraft": False,
     # Addresses
     "beneficiary_current_address": BENEFICIARY_CURRENT_ADDRESS,
     "beneficiary_current_address_line1": BENEFICIARY_CURRENT_ADDRESS["line1"],
@@ -141,20 +144,12 @@ FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
     "beneficiary_wants_ssn": True,
     "beneficiary_ssn_disclosure_consent": True,
     # Part 2. Filing category
-    "i485_in_removal_proceedings": False,
     "i485_underlying_petition_receipt": "IOE0912345678",
     "i485_priority_date": "2025-05-02",
     "i485_applicant_role": "principal",
     "i485_family_category": "spouse_us_citizen",
-    "i485_employment_based_category": False,
-    "i485_special_category": False,
-    "i485_245i": False,
-    "i485_cspa": False,
     # Parts 3-4. Affidavit exemption, prior applications, employment
     "i485_i864_exemption": "not_requesting_exemption",
-    "prior_immigrant_visa_application": False,
-    "prior_permanent_residence_application": False,
-    "prior_lpr_status_rescinded": False,
     "beneficiary_current_employer_or_school": "Unemployed",
     "beneficiary_current_occupation": "Unemployed",
     "beneficiary_employment_history": [
@@ -169,20 +164,7 @@ FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
             "to": "",
             "financial_support": "Spouse Elena G Whitaker",
         },
-        {
-            "activity_type": "employment",
-            "name": "Grupo Andino de Software SAS",
-            "occupation": "Software Developer",
-            "line1": "Carrera 43A 1-50",
-            "line2": "Piso 7",
-            "city": "Medellin",
-            "province": "Antioquia",
-            "postal_code": "050021",
-            "country": "Colombia",
-            "from": "2016-01-11",
-            "to": "2025-01-31",
-            "outside_us": True,
-        },
+        {"activity_type": "employment", **GRUPO_ANDINO, "outside_us": True},
         {
             "activity_type": "school",
             "name": "Universidad Pontificia Bolivariana",
@@ -197,20 +179,7 @@ FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
             "outside_us": True,
         },
     ],
-    "beneficiary_foreign_employer_or_school": [
-        {
-            "name": "Grupo Andino de Software SAS",
-            "occupation": "Software Developer",
-            "line1": "Carrera 43A 1-50",
-            "line2": "Piso 7",
-            "city": "Medellin",
-            "province": "Antioquia",
-            "postal_code": "050021",
-            "country": "Colombia",
-            "from": "2016-01-11",
-            "to": "2025-01-31",
-        }
-    ],
+    "beneficiary_foreign_employer_or_school": [GRUPO_ANDINO],
     "beneficiary_current_employer_address_line1": "",
     # Part 5. Parents
     "parent1_last_name": "Gil",
@@ -249,7 +218,6 @@ FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
     "marriage_place_state": "TX",
     "marriage_place_country": "United States",
     "marriage_date": "2025-04-26",
-    "current_spouse_applying_with_beneficiary": False,
     "beneficiary_prior_marriages": [
         {
             "family_name": "Gomez Arango",
@@ -367,10 +335,6 @@ FULL_COVERAGE_I485_ANSWERS: dict[str, Any] = {
     "beneficiary_phone": "7135550148",
     "beneficiary_mobile_phone": "7135550187",
     "beneficiary_email": "santiago.restrepo@example.com",
-    "applicant_reviewed_certification": True,
-    "interpreter_used": False,
-    "preparer_used": False,
-    "additional_information_needed": False,
 }
 
 # Fields the supplemental forms ask that the I-485 does not.
@@ -578,7 +542,7 @@ FULL_COVERAGE_SHARED_ANSWERS: dict[str, Any] = {
     "employment_status": "employed",
     "annual_income": 98400,
     "i864_household_income": 98400,
-    "i864_filed_recent_tax_return": True,
+    "i864_filed_three_recent_tax_returns": True,
     "i864_tax_year_1": 2025,
     "i864_tax_income_1": 96200,
     "i864_tax_year_2": 2024,
@@ -636,7 +600,7 @@ FULL_COVERAGE_CARD_PAYMENT: dict[str, Any] = {
     "credit_card_type": "Visa",
     "credit_card_number": "4111111111111111",
     "expiration_month": "09",
-    "expiration_year": "2030",
+    "expiration_year": "2090",
     "security_code": "123",
     "billing_address": {
         "street_1": PETITIONER_ADDRESS["line1"],
@@ -666,18 +630,7 @@ FULL_COVERAGE_BANK_PAYMENT: dict[str, Any] = {
 def _fallback(question: dict[str, Any]) -> Any:
     if question.get("ideal_answer") is not None:
         return question["ideal_answer"]
-    answer_type = question["answer_type"]
-    if answer_type == "boolean":
-        return False
-    if answer_type == "multi_select":
-        return []
-    if answer_type in {"entry_list", "address_list", "employment_history_list", "benefit_history_list"}:
-        return []
-    if answer_type == "address":
-        return {}
-    if answer_type == "number":
-        return 0
-    return ""
+    return False if question["answer_type"] == "boolean" else ""
 
 
 def build_full_coverage_i485_answers() -> dict[str, Any]:

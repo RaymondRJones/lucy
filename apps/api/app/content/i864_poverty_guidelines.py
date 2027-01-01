@@ -6,8 +6,6 @@ from typing import Literal
 
 I864P_VERSION = "i864p-2026"
 I864P_VERIFIED_ON = "2026-12-31"
-I864P_EFFECTIVE_ON = "2026-03-01"
-I864P_LAST_REVIEWED_BY_USCIS = "2026-02-27"
 I864P_OFFICIAL_URL = "https://www.uscis.gov/i-864p"
 
 I864P_SOURCES = [
@@ -127,14 +125,9 @@ I864P_GUIDELINES = {
 
 
 def i864p_region_for_state(state: str | None) -> Literal["contiguous", "alaska", "hawaii"] | None:
-    if state is None:
-        return None
-    normalized = state.strip().upper()
-    if normalized in I864P_REGION_BY_STATE:
-        return I864P_REGION_BY_STATE[normalized]
-    if normalized in I864P_CONTIGUOUS_STATES_AND_TERRITORIES:
+    if state in I864P_CONTIGUOUS_STATES_AND_TERRITORIES:
         return "contiguous"
-    return None
+    return I864P_REGION_BY_STATE.get(state)
 
 
 def i864p_required_income(

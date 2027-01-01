@@ -21,7 +21,6 @@
     "test:api:fast": "node scripts/python.mjs -m pytest apps/api/tests -m \"not slow\"",
     "test:web": "node scripts/test-web.mjs",
     "lint:api": "node scripts/python.mjs -m ruff check apps/api",
-    "test:postman": "npx --yes newman@6 run test-postman-collection.json --working-dir .",
     "build:web": "npm run build --workspace web",
     "lint:web": "npm run lint --workspace web",
     "typecheck:web": "npm run typecheck --workspace web"

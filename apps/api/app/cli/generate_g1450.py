@@ -9,9 +9,9 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from app.cli.case_lookup import case_or_exit
 from app.core.config import settings
 from app.db.session import create_db_and_tables, engine
-from app.models.entities import CaseRecord
 from app.services.g1450 import generate_case_g1450_packet, generate_g1450_pdf
 
 
@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--case-id",
         default=None,
-        help="Case ID used in the default output filename. If omitted, the latest case is used.",
+        help="Case to generate for. If omitted, the latest case is used. --single with --output needs no case.",
     )
     parser.add_argument(
         "--card-json",
@@ -57,32 +57,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _latest_case(session: Session) -> CaseRecord | None:
-    from sqlmodel import select
-
-    return session.exec(select(CaseRecord).order_by(CaseRecord.created_at.desc())).first()
-
-
 def _resolve_case_id(raw_case_id: str | None) -> UUID:
     create_db_and_tables()
     with Session(engine) as session:
-        if raw_case_id:
-            case = session.get(CaseRecord, UUID(raw_case_id))
-        else:
-            case = _latest_case(session)
-        if not case:
-            raise SystemExit("No case found. Pass --case-id or create/ingest a case first.")
-        return case.id
+        return case_or_exit(session, raw_case_id).id
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    case_id = _resolve_case_id(args.case_id)
     if args.single:
+        case_id = None if args.output and not args.case_id else _resolve_case_id(args.case_id)
         output_path = (
             Path(args.output)
             if args.output
-            else Path(args.output_dir) / f"{case_id}-g-1450.pdf"
+            else Path(args.output_dir) / f"{case_id}-single-g-1450.pdf"
         )
         result = generate_g1450_pdf(
             card_json_path=Path(args.card_json),
@@ -93,11 +81,11 @@ def main() -> None:
         print(
             json.dumps(
                 {
-                    "case_id": str(case_id),
+                    "case_id": str(case_id) if case_id else None,
                     "generated_pdf": str(result.output_path),
                     "authorized_amount": result.authorized_amount,
                     "template": str(result.template_path),
-                    "source_json": str(result.source_json_path),
+                    "source_json": str(Path(args.card_json)),
                     "note": "Review USCIS fees and hand-sign/review the generated form before mailing.",
                 },
                 indent=2,
@@ -105,7 +93,7 @@ def main() -> None:
         )
         return
 
-    create_db_and_tables()
+    case_id = _resolve_case_id(args.case_id)
     with Session(engine) as session:
         packet = generate_case_g1450_packet(
             session=session,

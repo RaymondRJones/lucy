@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState, useTransition } from "react";
 
-import { AppShell } from "@/components/app-shell";
-import { CaseSelector } from "@/components/case-selector";
+import { AppShell, withCase } from "@/components/app-shell";
+import { CaseSelector, displayCountry } from "@/components/case-selector";
 import {
   Badge,
   Card,
@@ -17,37 +17,30 @@ import {
   cx,
 } from "@/components/ui";
 import { generateChecklist, getCase, getChecklist, getPrescreenState, getQa, listUploads, runQa } from "@/lib/api";
-import { getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
+import { CASE_NOT_FOUND_MESSAGE, getSavedCaseId, rememberCaseId } from "@/lib/case-storage";
 import { DONE_STATUSES, evidenceAttachment, getSatisfiedChecklistCodes } from "@/lib/evidence";
-import { loadFormStatuses, type FormStatuses } from "@/lib/form-status";
-import { packetFormHref, packetFormOptionForKey, type PacketFormKey } from "@/lib/packet-form-flow";
+import { loadFormStatuses, type FormStatus, type FormStatuses } from "@/lib/form-status";
+import { PACKET_FORM_FLOW, packetFormHref, packetFormOptionForKey, type PacketFormKey } from "@/lib/packet-form-flow";
 import type { CaseSummary, ChecklistItem, PrescreenState, QaIssue, QaResults, UploadRecord } from "@/lib/types";
 
 const SEVERITY_ORDER = ["blocking", "critical", "important", "recommended"];
 
-function actionHref(baseHref: string, caseId: string) {
-  const separator = baseHref.includes("?") ? "&" : "?";
-  return `${baseHref}${separator}caseId=${encodeURIComponent(caseId)}`;
-}
-
-const FORM_KEYS_BY_CODE: Record<string, PacketFormKey> = {
-  form_i130: "i130",
-  form_i130a: "i130a",
-  form_i485: "i485",
-  form_i864: "i864",
-  form_i765: "i765",
-  form_i131: "i131",
-};
+const FORM_KEYS_BY_CODE: Record<string, PacketFormKey> = Object.fromEntries(
+  PACKET_FORM_FLOW.map((option) => [option.formCode, option.formKey]),
+);
 
 // Where the user goes to fix an issue: the form it came from, otherwise the checklist.
 function issueFix(issue: QaIssue, caseId: string) {
+  if (issue.code.startsWith("prescreen_")) {
+    return { href: withCase("/prescreen", caseId), label: "Edit prescreen" };
+  }
   const formKey = issue.checklist_item_code ? FORM_KEYS_BY_CODE[issue.checklist_item_code] : undefined;
   if (formKey) {
     const option = packetFormOptionForKey(formKey);
     return { href: packetFormHref(formKey, caseId), label: `Open ${option?.label ?? "form"}` };
   }
   if (issue.checklist_item_code) {
-    return { href: actionHref("/manage-tasks", caseId), label: "Open checklist" };
+    return { href: withCase("/manage-tasks", caseId), label: "Open checklist" };
   }
   return null;
 }
@@ -64,21 +57,6 @@ function factValue(value: string | number | boolean | null | undefined) {
     return new Date(year, month - 1, day).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   }
   return String(value).replaceAll("_", " ");
-}
-
-// Some saved facts hold a two-letter country code; show the country name instead.
-function countryValue(value: string | null | undefined) {
-  if (value && /^[A-Z]{2}$/.test(value)) {
-    try {
-      return new Intl.DisplayNames(["en"], { type: "region" }).of(value) ?? value;
-    } catch {
-      return value;
-    }
-  }
-  if (value && value === value.toUpperCase()) {
-    return value.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
-  }
-  return factValue(value);
 }
 
 function fullName(person?: { first_name: string | null; last_name: string | null } | null) {
@@ -123,7 +101,7 @@ export function ReviewWorkspace() {
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
   const [qa, setQa] = useState<QaResults | null>(null);
   const [prescreen, setPrescreen] = useState<PrescreenState | null>(null);
-  const [formStatuses, setFormStatuses] = useState<FormStatuses>({});
+  const [formStatuses, setFormStatuses] = useState<FormStatuses | null>({});
   const [message, setMessage] = useState<string | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   const [acknowledgedIssues, setAcknowledgedIssues] = useState(false);
@@ -139,7 +117,7 @@ export function ReviewWorkspace() {
         getPrescreenState(caseId).catch(() => null),
       ]);
       // Asked only once the case exists; the result is shared with the step bar.
-      const loadedFormStatuses = await loadFormStatuses(caseId).catch(() => ({}) as FormStatuses);
+      const loadedFormStatuses = await loadFormStatuses(caseId).catch(() => null);
       rememberCaseId(caseId);
       const url = new URL(window.location.href);
       url.searchParams.set("caseId", caseId);
@@ -155,7 +133,7 @@ export function ReviewWorkspace() {
       const reason = error instanceof Error ? error.message : "";
       setMessage(
         /not found/i.test(reason)
-          ? "Could not find that case on this computer. It may have been deleted, or the link came from another computer. Open a saved case below."
+          ? CASE_NOT_FOUND_MESSAGE
           : reason || "Could not load this case.",
       );
     } finally {
@@ -175,25 +153,30 @@ export function ReviewWorkspace() {
   const requiredItems = checklist.filter((item) => item.applicability === "required");
   const completedRequired = requiredItems.filter(isDone).length;
   const checklistPct = requiredItems.length ? Math.round((completedRequired / requiredItems.length) * 100) : 0;
-  const flags = prescreen?.evaluation.flags ?? [];
   const missingRequired = requiredItems.filter((item) => !isDone(item));
   const openIssues: QaIssue[] = (qa?.issues ?? [])
     .filter((issue) => !issue.is_resolved)
     .sort((left, right) => severityRank(left.severity) - severityRank(right.severity));
+  // The review checks also report serious prescreen flags, so those are not listed a second time.
+  const flags = (prescreen?.evaluation.flags ?? []).filter(
+    (flag) => !openIssues.some((issue) => issue.code === `prescreen_${flag.code}`),
+  );
   const evidence = evidenceAttachment(checklist, uploads);
   const requiredEvidenceMissing = evidence.missing.filter((item) => item.applicability === "required");
   // A ticked item with no file reads as done but is left out of the printed PDF, so it counts as open.
   const tickedWithoutFile = evidence.missing.filter((item) => item.applicability !== "required" && isDone(item));
   const otherEvidenceMissing = evidence.missing.filter((item) => item.applicability !== "required" && !isDone(item));
   const readinessLabel = qa?.summary.label || caseSummary?.readiness_label || "Not started";
+  // The API returns a computed summary even before the checks have run; only the saved label tells them apart.
+  const checksRan = Boolean(qa) && caseSummary?.readiness_label !== "Not started";
   // With no checklist there is nothing to review yet, so the page must not read as "all clear".
   const notStarted = !checklist.length;
   const prescreenDone = prescreen?.evaluation.completion_pct === 100;
-  const startHref = caseSummary ? actionHref(prescreenDone ? "/i485-ingestion" : "/prescreen", caseSummary.id) : "/prescreen";
+  const startHref = caseSummary ? withCase(prescreenDone ? "/i485-ingestion" : "/prescreen", caseSummary.id) : "/prescreen";
   const startLabel = prescreenDone ? "Continue to forms" : "Continue prescreen";
 
   // The review decides whether a form is complete. Skip forms it already lists, or whose uploaded copy it accepted.
-  const uploadedCodes = qa && readinessLabel !== "Not started" ? uploads.flatMap(getSatisfiedChecklistCodes) : [];
+  const uploadedCodes = checksRan ? uploads.flatMap(getSatisfiedChecklistCodes) : [];
   const formsSettledByReview = new Set(
     [...openIssues.filter((issue) => /^missing_form_|_missing_required_answers$/.test(issue.code)).map((issue) => issue.checklist_item_code), ...uploadedCodes].map(
       (code) => (code ? FORM_KEYS_BY_CODE[code] : undefined),
@@ -201,15 +184,41 @@ export function ReviewWorkspace() {
   );
 
   // Required answers still empty on the forms themselves; a ticked "Completed Form" checklist row does not fill them in.
-  const formsMissing = (Object.entries(formStatuses) as Array<[PacketFormKey, { missing: number } | undefined]>).filter(
-    (entry): entry is [PacketFormKey, { missing: number }] => Boolean(entry[1]?.missing) && !formsSettledByReview.has(entry[0]),
+  const openForms = (Object.entries(formStatuses ?? {}) as Array<[PacketFormKey, FormStatus]>).filter(
+    ([key]) => !formsSettledByReview.has(key),
   );
+  const formsMissing = openForms.flatMap(([key, { missing }]) => (missing ? [[key, { missing }] as const] : []));
+  const uncheckedForms = openForms.filter(([, status]) => status.missing === null).map(([key]) => packetFormOptionForKey(key)?.label ?? key);
   const formAnswersMissing = formsMissing.reduce((sum, [, status]) => sum + status.missing, 0);
 
   // Every count on this page comes from this one list, so the headline always matches the rows below it.
   const openItems: OpenItem[] = notStarted
     ? []
     : [
+        ...(checksRan
+          ? []
+          : [
+              {
+                key: "checks",
+                tone: "danger" as const,
+                tag: "Blocking",
+                title: "The review checks have not run yet",
+                body: "Select Run checks above. Lucy then compares your answers, forms, and attached files.",
+                action: null,
+              },
+            ]),
+        ...(!formStatuses || uncheckedForms.length
+          ? [
+              {
+                key: "unchecked-forms",
+                tone: "danger" as const,
+                tag: "Blocking",
+                title: `Lucy could not check ${uncheckedForms.length ? uncheckedForms.join(", ") : "the forms"} for empty answers`,
+                body: "Reload this page to try again.",
+                action: null,
+              },
+            ]
+          : []),
         ...(formsMissing.length && caseSummary
           ? [
               {
@@ -246,7 +255,7 @@ export function ReviewWorkspace() {
             tag: flag.severity === "critical" ? "Critical" : "Important",
             title: flag.title,
             body: `From your prescreen answers. ${flag.description}`,
-            action: caseSummary ? { href: actionHref("/prescreen", caseSummary.id), label: "Edit prescreen" } : null,
+            action: caseSummary ? { href: withCase("/prescreen", caseSummary.id), label: "Edit prescreen" } : null,
           }),
         ),
         ...(missingRequired.length
@@ -260,7 +269,7 @@ export function ReviewWorkspace() {
                 units: missingRequired.length,
                 unitLabel: missingRequired.length === 1 ? "checklist item" : "checklist items",
                 chips: missingRequired.map((item) => item.label),
-                action: caseSummary ? { href: actionHref("/manage-tasks", caseSummary.id), label: "Open checklist" } : null,
+                action: caseSummary ? { href: withCase("/manage-tasks", caseSummary.id), label: "Open checklist" } : null,
               },
             ]
           : []),
@@ -275,7 +284,7 @@ export function ReviewWorkspace() {
                 units: requiredEvidenceMissing.length,
                 unitLabel: requiredEvidenceMissing.length === 1 ? "required file" : "required files",
                 chips: requiredEvidenceMissing.map((item) => item.label),
-                action: caseSummary ? { href: actionHref("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
+                action: caseSummary ? { href: withCase("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
               },
             ]
           : []),
@@ -290,7 +299,7 @@ export function ReviewWorkspace() {
                 units: tickedWithoutFile.length,
                 unitLabel: tickedWithoutFile.length === 1 ? "ticked item without a file" : "ticked items without a file",
                 chips: tickedWithoutFile.map((item) => item.label),
-                action: caseSummary ? { href: actionHref("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
+                action: caseSummary ? { href: withCase("/packet-assembly", caseSummary.id), label: "Attach files" } : null,
               },
             ]
           : []),
@@ -305,7 +314,7 @@ export function ReviewWorkspace() {
   const qaBlockingCount = openIssues.filter((issue) => severityTone(issue.severity) === "danger").length;
   // Blocking review issues and unfinished required checklist items lock the way to print. Missing files are
   // attached on the Print packet step itself, which will not assemble without them unless the user confirms paper copies.
-  const hardBlocked = qaBlockingCount > 0 || missingRequired.length > 0 || formAnswersMissing > 0;
+  const hardBlocked = !checksRan || !formStatuses || uncheckedForms.length > 0 || qaBlockingCount > 0 || missingRequired.length > 0 || formAnswersMissing > 0;
   const onlyFilesOpen = openItems.every((item) => item.key === "files" || item.key === "ticked") && attentionCount > 0;
   const canContinue = !notStarted && !attentionCount && !/^not (ready|started)/i.test(readinessLabel);
   const headline = notStarted
@@ -320,14 +329,14 @@ export function ReviewWorkspace() {
             ? "Forms and evidence are ready"
             : readinessLabel;
   const summary = notStarted
-    ? "Lucy builds the checklist from your prescreen and form answers. Finish those first, then come back to check the packet."
+    ? "The checklist comes from your prescreen and form answers. Finish those first, then build it here to check the packet."
     : attentionCount
       ? hardBlocked
         ? `Finish the blocking items below before you print${taskBreakdown ? `: ${taskBreakdown}` : ""}.`
         : onlyFilesOpen
           ? `Attach the ${requiredEvidenceMissing.length + tickedWithoutFile.length === 1 ? "missing file" : "missing files"} on the Print packet step, where you also add payment and the mailing address. Or add paper copies.`
           : "Check each item below before you print."
-      : qa?.summary.explanation || "Run the review checks to look for missing answers and mismatches.";
+      : (qa?.summary.explanation ?? "");
   const statusTone: "danger" | "warning" | "success" | "neutral" = notStarted
     ? "neutral"
     : blockingCount
@@ -340,25 +349,21 @@ export function ReviewWorkspace() {
   const evidenceTotal = evidence.attached.length + evidence.missing.length;
 
   function handleCaseSelect(nextCase: CaseSummary) {
-    startTransition(() => {
-      void loadCase(nextCase.id, `Opened ${nextCase.case_name}.`);
-    });
+    startTransition(() => loadCase(nextCase.id, `Opened ${nextCase.case_name}.`));
   }
 
   function handleGenerateChecklist() {
     if (!caseSummary) {
       return;
     }
-    startTransition(() => {
-      void (async () => {
-        try {
-          const generated = await generateChecklist(caseSummary.id);
-          setChecklist(generated.items);
-          setMessage("Checklist rebuilt from the saved answers.");
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Could not generate the checklist.");
-        }
-      })();
+    startTransition(async () => {
+      try {
+        const generated = await generateChecklist(caseSummary.id);
+        setChecklist(generated.items);
+        setMessage("Checklist rebuilt from the saved answers.");
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not generate the checklist.");
+      }
     });
   }
 
@@ -366,19 +371,17 @@ export function ReviewWorkspace() {
     if (!caseSummary) {
       return;
     }
-    startTransition(() => {
-      void (async () => {
-        try {
-          const results = await runQa(caseSummary.id);
-          setQa(results);
-          setCaseSummary((current) =>
-            current ? { ...current, readiness_label: results.summary.label, readiness_score: results.summary.score } : current,
-          );
-          setMessage("Review checks finished.");
-        } catch (error) {
-          setMessage(error instanceof Error ? error.message : "Could not run review checks.");
-        }
-      })();
+    startTransition(async () => {
+      try {
+        const results = await runQa(caseSummary.id);
+        setQa(results);
+        setCaseSummary((current) =>
+          current ? { ...current, readiness_label: results.summary.label, readiness_score: results.summary.score } : current,
+        );
+        setMessage("Review checks finished.");
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Could not run review checks.");
+      }
     });
   }
 
@@ -434,22 +437,18 @@ export function ReviewWorkspace() {
                   <Link href={startHref} className={buttonClass("primary", "md")}>
                     {startLabel} <span aria-hidden="true">{"→"}</span>
                   </Link>
-                ) : onlyFilesOpen ? (
-                  <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("primary", "md")}>
+                ) : onlyFilesOpen || canContinue ? (
+                  <Link href={withCase("/packet-assembly", caseSummary.id)} className={buttonClass("primary", "md")}>
                     Continue to print packet <span aria-hidden="true">{"\u2192"}</span>
                   </Link>
                 ) : attentionCount ? (
                   <a href="#issues-heading" className={buttonClass("primary", "md")}>
                     See what to finish
                   </a>
-                ) : canContinue ? (
-                  <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("primary", "md")}>
-                    Continue to print packet <span aria-hidden="true">{"→"}</span>
-                  </Link>
                 ) : null}
                 {notStarted ? null : (
                   <button type="button" onClick={handleRunQa} disabled={isPending} className={buttonClass("secondary", "md")}>
-                    {isPending ? "Checking..." : "Run checks again"}
+                    {isPending ? "Checking..." : checksRan ? "Run checks again" : "Run checks"}
                   </button>
                 )}
               </div>
@@ -503,7 +502,7 @@ export function ReviewWorkspace() {
                       <span>I have read every open item and want to continue anyway.</span>
                     </label>
                     {acknowledgedIssues ? (
-                      <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("secondary", "md", "shrink-0")}>
+                      <Link href={withCase("/packet-assembly", caseSummary.id)} className={buttonClass("secondary", "md", "shrink-0")}>
                         Continue to print packet <span aria-hidden="true">{"→"}</span>
                       </Link>
                     ) : (
@@ -586,11 +585,11 @@ export function ReviewWorkspace() {
                       </button>
                     }
                   >
-                    Nothing to check yet. Lucy builds the checklist on its own as you save prescreen and form answers.
+                    Nothing to check yet. Build the checklist once; after that it updates as you save prescreen and form answers.
                   </Notice>
                 ) : (
-                  <Notice tone={qa ? "success" : "neutral"} className="mt-4">
-                    {qa ? "Nothing open. The review checks found no issues and every required file is attached." : "Run review checks to look for issues."}
+                  <Notice tone="success" className="mt-4">
+                    Nothing open. The review checks found no issues and every required file is attached.
                   </Notice>
                 )}
                 {otherEvidenceMissing.length ? (
@@ -606,7 +605,7 @@ export function ReviewWorkspace() {
                         </p>
                         <FileChips labels={otherEvidenceMissing.map((item) => item.label)} />
                       </div>
-                      <Link href={actionHref("/packet-assembly", caseSummary.id)} className={buttonClass("ghost", "sm", "w-fit shrink-0")}>
+                      <Link href={withCase("/packet-assembly", caseSummary.id)} className={buttonClass("ghost", "sm", "w-fit shrink-0")}>
                         Attach files
                       </Link>
                     </div>
@@ -624,7 +623,7 @@ export function ReviewWorkspace() {
                   {[
                     { label: "Petitioner (U.S. citizen spouse)", value: fullName(caseSummary.petitioner), form: "i130" as const },
                     { label: "Beneficiary (applying spouse)", value: fullName(caseSummary.beneficiary), form: "i485" as const },
-                    { label: "Beneficiary's country of birth", value: countryValue(caseSummary.beneficiary?.country_of_birth), form: "i485" as const },
+                    { label: "Beneficiary's country of birth", value: factValue(displayCountry(caseSummary.beneficiary?.country_of_birth)), form: "i485" as const },
                     {
                       label: "Beneficiary's current status",
                       value: factValue(caseSummary.beneficiary?.current_immigration_status),
@@ -671,7 +670,7 @@ export function ReviewWorkspace() {
                   ].map((entry) => (
                     <li key={entry.href}>
                       <Link
-                        href={actionHref(entry.href, caseSummary.id)}
+                        href={withCase(entry.href, caseSummary.id)}
                         className="group flex items-center justify-between gap-3 px-5 py-3 text-sm transition-colors hover:bg-paper"
                       >
                         <span className="min-w-0">

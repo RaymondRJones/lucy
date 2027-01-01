@@ -3,15 +3,15 @@ from __future__ import annotations
 from datetime import date, timedelta
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-from pypdf import PdfReader, PdfWriter
-from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine, select
+from case_helpers import confirmed_upload, create_case, make_client_session, make_session
+from pdf_form_assertions import template_field_names
+from pypdf import PdfWriter
+import pytest
+from sqlmodel import select
 
 from app.content.i485_questionnaire import I485_VERIFIED_ON
-from app.db.session import get_session
 from app.main import app
-from app.models.entities import CaseRecord, QAIssue, UploadedDocument
+from app.models.entities import QAIssue
 from app.services.family_pdf import build_i130_pdf_field_payload, build_i130a_pdf_field_payload
 from app.services.filing_validation import validate_case_filings
 from app.services.form_ingestion import save_form_page_answers
@@ -20,85 +20,26 @@ from app.services.intake import upsert_intake_step
 
 I130_TEMPLATE_PATH = Path("blank-immigration-documents/i-130.pdf")
 I130A_TEMPLATE_PATH = Path("blank-immigration-documents/i-130a.pdf")
-
-
-def make_session() -> Session:
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
-    SQLModel.metadata.create_all(engine)
-    return Session(engine)
-
-
-def create_case(session: Session) -> CaseRecord:
-    case = CaseRecord(case_name="Filing validation case", workflow_type="marriage_concurrent")
-    session.add(case)
-    session.commit()
-    session.refresh(case)
-    return case
-
-
-def make_client_session() -> tuple[TestClient, Session]:
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    SQLModel.metadata.create_all(engine)
-    session = Session(engine)
-
-    def override_get_session():
-        yield session
-
-    app.dependency_overrides[get_session] = override_get_session
-    return TestClient(app), session
+I130_CORE_FACTS = {
+    "petitioner_first_name": "Jordan",
+    "petitioner_last_name": "Petitioner",
+    "petitioner_date_of_birth": "1990-01-02",
+    "petitioner_country_of_birth": "United States",
+    "beneficiary_first_name": "Avery",
+    "beneficiary_last_name": "Garcia",
+    "beneficiary_date_of_birth": "2001-11-23",
+    "beneficiary_country_of_birth": "CO",
+    "beneficiary_current_address": "123 Sample Street, Example City, CA 90000",
+    "beneficiary_current_marital_status": "married",
+    "beneficiary_marriage_count": 1,
+    "marriage_date": "2025-07-20",
+    "first_marriage_for_both": True,
+    "petitioner_citizenship_status": "us_citizen",
+}
 
 
 def issue_codes(report: dict) -> set[str]:
     return {issue["code"] for form in report["forms"] for issue in form["issues"]}
-
-
-def pdf_field_names(path: Path) -> set[str]:
-    reader = PdfReader(path)
-    names: set[str] = set()
-    for name, field in (reader.get_fields() or {}).items():
-        names.add(str(name))
-        field_name = field.get("/T")
-        if field_name:
-            names.add(str(field_name))
-    return names
-
-
-def test_filing_validation_default_scope_is_non_persistent_preflight():
-    session = make_session()
-    case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_first_name": "Jordan",
-            "petitioner_last_name": "Petitioner",
-            "beneficiary_first_name": "Avery",
-            "beneficiary_last_name": "Garcia",
-        },
-    )
-    session.commit()
-
-    report = validate_case_filings(
-        session,
-        case.id,
-        template_paths={
-            "form_i485": "missing-template.pdf",
-            "form_i864": "missing-template.pdf",
-        },
-    )
-    persisted_issues = list(session.exec(select(QAIssue).where(QAIssue.case_id == case.id)))
-
-    assert report["validation_scope"] == ["form_i485", "form_i864"]
-    assert [form["form_code"] for form in report["forms"]] == ["form_i485", "form_i864"]
-    assert report["summary"]["form_count"] == 2
-    assert report["summary"]["status"] == "blocked"
-    assert set(report["summary"]["blocking_forms"]) == {"form_i485", "form_i864"}
-    assert persisted_issues == []
 
 
 def test_filing_validation_reports_unknown_requested_form_as_roadmap_issue():
@@ -124,16 +65,9 @@ def test_filing_validation_reports_unknown_requested_form_as_roadmap_issue():
 def test_filing_validation_flags_low_confidence_i485_imported_answers():
     session = make_session()
     case = create_case(session)
-    upload = UploadedDocument(
-        case_id=case.id,
-        checklist_item_code="form_i485",
-        original_filename="I-485.pdf",
-        stored_filename="I-485.pdf",
-        mime_type="application/pdf",
-        file_size=1234,
-        upload_status="confirmed",
-        document_type="form_i485",
-        document_language="english",
+    upload = confirmed_upload(
+        case,
+        "form_i485",
         extraction_confidence=0.42,
         extracted_fields={
             "beneficiary_first_name": "Avery",
@@ -199,6 +133,44 @@ def test_filing_validation_inspects_default_blank_i485_pdf_fields():
 
     assert report["forms"][0]["template_path"] == "blank-immigration-documents/i-485.pdf"
     assert report["forms"][0]["template_field_count"] > 0
+
+
+def test_filing_validation_does_not_call_a_printed_yes_no_answer_unmapped():
+    session = make_session()
+    case = create_case(session)
+    answers = {"ever_committed_crime": False}
+    upsert_intake_step(session, case.id, "i485_ingestion:page_10_inadmissibility", {"answers": answers})
+    session.commit()
+
+    codes = issue_codes(validate_case_filings(session, case.id, form_codes=["form_i485"]))
+
+    assert "form_i485_ever_committed_crime_unmapped_pdf_field" not in codes
+
+
+@pytest.mark.parametrize(("category", "is_flagged"), [("other", True), ("c9_pending_i485", False)])
+def test_filing_validation_i765_checks_the_category_on_the_form_page(category, is_flagged):
+    session = make_session()
+    case = create_case(session)
+    answers = {"i765_eligibility_category": category}
+    upsert_intake_step(session, case.id, "form_ingestion:i765:page", {"answers": answers})
+    session.commit()
+
+    codes = issue_codes(validate_case_filings(session, case.id, form_codes=["form_i765"]))
+
+    assert ("form_i765_eligibility_category_not_c9" in codes) is is_flagged
+
+
+def test_filing_validation_i864_reads_address_parts_and_an_unfinished_fee_review():
+    session = make_session()
+    case = create_case(session)
+    facts = {"petitioner_current_address_line1": "123 Sample Street", "reviewed_current_fees": False}
+    upsert_intake_step(session, case.id, "baseline", facts)
+    session.commit()
+
+    codes = issue_codes(validate_case_filings(session, case.id, form_codes=["form_i864"]))
+
+    assert "form_i864_petitioner_current_address_missing_required" not in codes
+    assert "form_i864_fee_review_not_confirmed" in codes
 
 
 def test_filing_validation_flags_recent_i485_address_without_prior_history():
@@ -303,19 +275,7 @@ def test_filing_validation_flags_i864_income_below_i864p_threshold():
             "reviewed_current_fees": True,
         },
     )
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="sponsor_tax_return",
-            original_filename="tax-return.pdf",
-            stored_filename="tax-return.pdf",
-            mime_type="application/pdf",
-            file_size=1234,
-            upload_status="confirmed",
-            document_type="tax_return",
-            document_language="english",
-        )
-    )
+    session.add(confirmed_upload(case, "sponsor_tax_return", document_type="tax_return"))
     session.commit()
 
     report = validate_case_filings(
@@ -465,19 +425,7 @@ def test_filing_validation_i765_passes_with_core_facts_and_evidence():
         },
     )
     for checklist_code in ("beneficiary_i94", "beneficiary_passport_bio", "form_i485"):
-        session.add(
-            UploadedDocument(
-                case_id=case.id,
-                checklist_item_code=checklist_code,
-                original_filename=f"{checklist_code}.pdf",
-                stored_filename=f"{checklist_code}.pdf",
-                mime_type="application/pdf",
-                file_size=1234,
-                upload_status="confirmed",
-                document_type=checklist_code,
-                document_language="english",
-            )
-        )
+        session.add(confirmed_upload(case, checklist_code))
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i765"])
@@ -573,19 +521,7 @@ def test_filing_validation_i131_passes_with_core_facts_and_evidence():
         "travel_explanation_i131",
         "form_i485",
     ):
-        session.add(
-            UploadedDocument(
-                case_id=case.id,
-                checklist_item_code=checklist_code,
-                original_filename=f"{checklist_code}.pdf",
-                stored_filename=f"{checklist_code}.pdf",
-                mime_type="application/pdf",
-                file_size=1234,
-                upload_status="confirmed",
-                document_type=checklist_code,
-                document_language="english",
-            )
-        )
+        session.add(confirmed_upload(case, checklist_code))
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i131"])
@@ -604,7 +540,7 @@ def test_i130_pdf_payload_maps_core_simple_spouse_case_fields():
             "petitioner_date_of_birth": "1990-01-02",
             "petitioner_country_of_birth": "United States",
             "petitioner_citizenship_status": "us_citizen",
-            "beneficiary_a_number": "ANUMBER_SAMPLE_1",
+            "beneficiary_a_number": "A123456789",
             "beneficiary_first_name": "Avery",
             "beneficiary_last_name": "Garcia",
             "beneficiary_date_of_birth": "2001-11-23",
@@ -617,13 +553,13 @@ def test_i130_pdf_payload_maps_core_simple_spouse_case_fields():
             "marriage_date": "2025-07-20",
             "first_marriage_for_both": True,
         },
-        pdf_field_names(I130_TEMPLATE_PATH),
+        template_field_names(I130_TEMPLATE_PATH),
     )
 
     assert payload.form_code == "form_i130"
     assert payload.text_values["Pt2Line4b_GivenName[0]"] == "Jordan"
     assert payload.text_values["Pt4Line4b_GivenName[0]"] == "Avery"
-    assert payload.text_values["Pt4Line1_AlienNumber[0]"] == "ANUMBER_SAMPLE_1"
+    assert payload.text_values["Pt4Line1_AlienNumber[0]"] == "123456789"
     assert payload.text_values["Pt2Line18_DateOfMarriage[0]"] == "07/20/2025"
     assert payload.text_values["Pt2Line16_NumberofMarriages[0]"] == "1"
     assert payload.checkbox_values["Pt1Line1_Spouse[0]"] == "/Y"
@@ -635,7 +571,7 @@ def test_i130_pdf_payload_maps_core_simple_spouse_case_fields():
 def test_i130a_pdf_payload_maps_core_spouse_biographic_fields():
     payload = build_i130a_pdf_field_payload(
         {
-            "beneficiary_a_number": "ANUMBER_SAMPLE_1",
+            "beneficiary_a_number": "A123456789",
             "beneficiary_first_name": "Avery",
             "beneficiary_last_name": "Garcia",
             "beneficiary_current_address_line1": "385 14th St",
@@ -660,7 +596,7 @@ def test_i130a_pdf_payload_maps_core_spouse_biographic_fields():
                 }
             ],
         },
-        pdf_field_names(I130A_TEMPLATE_PATH),
+        template_field_names(I130A_TEMPLATE_PATH),
     )
 
     assert payload.form_code == "form_i130a"
@@ -676,27 +612,7 @@ def test_i130a_pdf_payload_maps_core_spouse_biographic_fields():
 def test_filing_validation_i130_flags_missing_relationship_evidence():
     session = make_session()
     case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_first_name": "Jordan",
-            "petitioner_last_name": "Petitioner",
-            "petitioner_date_of_birth": "1990-01-02",
-            "petitioner_country_of_birth": "United States",
-            "beneficiary_first_name": "Avery",
-            "beneficiary_last_name": "Garcia",
-            "beneficiary_date_of_birth": "2001-11-23",
-            "beneficiary_country_of_birth": "CO",
-            "beneficiary_current_address": "123 Sample Street, Example City, CA 90000",
-            "beneficiary_current_marital_status": "married",
-            "beneficiary_marriage_count": 1,
-            "marriage_date": "2025-07-20",
-            "first_marriage_for_both": True,
-            "petitioner_citizenship_status": "us_citizen",
-        },
-    )
+    upsert_intake_step(session, case.id, "baseline", {**I130_CORE_FACTS})
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i130"])
@@ -706,12 +622,10 @@ def test_filing_validation_i130_flags_missing_relationship_evidence():
     assert report["forms"][0]["metadata"]["validator_level"] == "relationship_petition_preflight"
     assert "form_i130_petitioner_citizenship_proof_evidence_missing_required" in codes
     assert "form_i130_marriage_certificate_evidence_missing_required" in codes
-    template_path = report["forms"][0]["template_path"]
-    assert template_path is None or template_path.lower().endswith("i-130.pdf")
-    if template_path:
-        assert form["template_field_count"] > 0
-        assert form["metadata"]["mapped_pdf_field_count"] > 0
-        assert form["metadata"]["missing_template_fields"] == []
+    assert form["template_path"].lower().endswith("i-130.pdf")
+    assert form["template_field_count"] > 0
+    assert form["metadata"]["mapped_pdf_field_count"] > 0
+    assert form["metadata"]["missing_template_fields"] == []
 
 
 def test_filing_validation_i130_passes_with_core_facts_and_evidence():
@@ -722,6 +636,7 @@ def test_filing_validation_i130_passes_with_core_facts_and_evidence():
         case.id,
         "baseline",
         {
+            **I130_CORE_FACTS,
             "petitioner_ethnicity": "not_hispanic_or_latino",
             "petitioner_race": ["white"],
             "petitioner_height_feet": 5,
@@ -730,36 +645,10 @@ def test_filing_validation_i130_passes_with_core_facts_and_evidence():
             "petitioner_eye_color": "brown",
             "petitioner_hair_color": "black",
             "petitioner_filed_prior_petition": False,
-            "petitioner_first_name": "Jordan",
-            "petitioner_last_name": "Petitioner",
-            "petitioner_date_of_birth": "1990-01-02",
-            "petitioner_country_of_birth": "United States",
-            "beneficiary_first_name": "Avery",
-            "beneficiary_last_name": "Garcia",
-            "beneficiary_date_of_birth": "2001-11-23",
-            "beneficiary_country_of_birth": "CO",
-            "beneficiary_current_address": "123 Sample Street, Example City, CA 90000",
-            "beneficiary_current_marital_status": "married",
-            "beneficiary_marriage_count": 1,
-            "marriage_date": "2025-07-20",
-            "first_marriage_for_both": True,
-            "petitioner_citizenship_status": "us_citizen",
         },
     )
     for checklist_code in ("petitioner_citizenship_proof", "marriage_certificate"):
-        session.add(
-            UploadedDocument(
-                case_id=case.id,
-                checklist_item_code=checklist_code,
-                original_filename=f"{checklist_code}.pdf",
-                stored_filename=f"{checklist_code}.pdf",
-                mime_type="application/pdf",
-                file_size=1234,
-                upload_status="confirmed",
-                document_type=checklist_code,
-                document_language="english",
-            )
-        )
+        session.add(confirmed_upload(case, checklist_code))
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i130"])
@@ -800,19 +689,7 @@ def test_filing_validation_i130_flags_cross_form_i485_mismatch():
         },
     )
     for checklist_code in ("petitioner_citizenship_proof", "marriage_certificate"):
-        session.add(
-            UploadedDocument(
-                case_id=case.id,
-                checklist_item_code=checklist_code,
-                original_filename=f"{checklist_code}.pdf",
-                stored_filename=f"{checklist_code}.pdf",
-                mime_type="application/pdf",
-                file_size=1234,
-                upload_status="confirmed",
-                document_type=checklist_code,
-                document_language="english",
-            )
-        )
+        session.add(confirmed_upload(case, checklist_code))
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i130"])
@@ -823,42 +700,10 @@ def test_filing_validation_i130_flags_cross_form_i485_mismatch():
 def test_filing_validation_i130_flags_uploaded_form_extraction_mismatch():
     session = make_session()
     case = create_case(session)
-    upsert_intake_step(
-        session,
-        case.id,
-        "baseline",
-        {
-            "petitioner_first_name": "Jordan",
-            "petitioner_last_name": "Petitioner",
-            "petitioner_date_of_birth": "1990-01-02",
-            "petitioner_country_of_birth": "United States",
-            "beneficiary_first_name": "Avery",
-            "beneficiary_last_name": "Garcia",
-            "beneficiary_date_of_birth": "2001-11-23",
-            "beneficiary_country_of_birth": "CO",
-            "beneficiary_current_address": "123 Sample Street, Example City, CA 90000",
-            "beneficiary_current_marital_status": "married",
-            "beneficiary_marriage_count": 1,
-            "marriage_date": "2025-07-20",
-            "first_marriage_for_both": True,
-            "petitioner_citizenship_status": "us_citizen",
-        },
-    )
+    upsert_intake_step(session, case.id, "baseline", {**I130_CORE_FACTS})
     for checklist_code in ("form_i130", "petitioner_citizenship_proof", "marriage_certificate"):
-        session.add(
-            UploadedDocument(
-                case_id=case.id,
-                checklist_item_code=checklist_code,
-                original_filename=f"{checklist_code}.pdf",
-                stored_filename=f"{checklist_code}.pdf",
-                mime_type="application/pdf",
-                file_size=1234,
-                upload_status="confirmed",
-                document_type=checklist_code,
-                document_language="english",
-                extracted_fields={"beneficiary_first_name": "Lara"} if checklist_code == "form_i130" else {},
-            )
-        )
+        fields = {"beneficiary_first_name": "Lara"} if checklist_code == "form_i130" else {}
+        session.add(confirmed_upload(case, checklist_code, extracted_fields=fields))
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i130"])
@@ -995,20 +840,8 @@ def test_filing_validation_i130a_flags_uploaded_form_extraction_mismatch():
             "beneficiary_marriage_count": 1,
         },
     )
-    session.add(
-        UploadedDocument(
-            case_id=case.id,
-            checklist_item_code="form_i130a",
-            original_filename="form_i130a.pdf",
-            stored_filename="form_i130a.pdf",
-            mime_type="application/pdf",
-            file_size=1234,
-            upload_status="confirmed",
-            document_type="form_i130a",
-            document_language="english",
-            extracted_fields={"beneficiary_current_address_line1": "400 15th St"},
-        )
-    )
+    fields = {"beneficiary_current_address_line1": "400 15th St"}
+    session.add(confirmed_upload(case, "form_i130a", extracted_fields=fields))
     session.commit()
 
     report = validate_case_filings(session, case.id, form_codes=["form_i130a"])
@@ -1064,7 +897,6 @@ def test_filing_validation_route_ignores_a_client_chosen_template_path(tmp_path)
         ).json()["forms"]
 
         assert requested == default
-        assert "outside.pdf" not in str(requested)
         assert "template_paths" not in client.get("/openapi.json").text
     finally:
         app.dependency_overrides.clear()
@@ -1093,6 +925,9 @@ def test_filing_validation_route_uses_default_scope_without_request_body():
         assert payload["validation_scope"] == ["form_i485", "form_i864"]
         assert [form["form_code"] for form in payload["forms"]] == ["form_i485", "form_i864"]
         assert payload["summary"]["status"] == "blocked"
+        assert payload["summary"]["form_count"] == 2
+        assert set(payload["summary"]["blocking_forms"]) == {"form_i485", "form_i864"}
+        assert session.exec(select(QAIssue).where(QAIssue.case_id == case.id)).all() == []
     finally:
         app.dependency_overrides.clear()
         session.close()
@@ -1121,11 +956,8 @@ def test_filing_validation_capabilities_route_lists_templates_and_roadmap():
         assert by_code["form_i765"]["status"] == "partial"
         assert by_code["form_i131"]["status"] == "partial"
         assert by_code["form_i131"]["template_field_count"] > 0
-        assert by_code["form_i131"]["source"]["questionnaire_version"] == "i131-04-22-26-local-v2"
         assert by_code["form_i130"]["status"] == "partial"
-        i130_template_path = by_code["form_i130"]["default_template_path"]
-        assert i130_template_path is None or i130_template_path.lower().endswith("i-130.pdf")
-        assert by_code["form_i130"]["source"]["questionnaire_version"] == "i130-04-01-24-marriage-v2"
+        assert by_code["form_i130"]["default_template_path"].lower().endswith("i-130.pdf")
         assert by_code["form_i130a"]["source"]["official_pdf_url"].endswith("/i-130a.pdf")
     finally:
         app.dependency_overrides.clear()

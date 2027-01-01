@@ -16,13 +16,11 @@ from app.content.i864_poverty_guidelines import (
     i864p_required_income,
 )
 from app.models.entities import UploadedDocument
-from app.services.case_facts import value_is_answered
+from app.services.case_facts import value_is_answered, whole_number
 from app.services.filing_validators.shared import (
     as_bool,
     as_float,
-    as_int,
     build_issue,
-    confirmed_uploads,
     form_result,
     inspect_template_fields,
     normalize_scalar,
@@ -31,6 +29,8 @@ from app.services.filing_validators.shared import (
 )
 from app.services.form_ingestion import get_form_state
 from app.services.intake import derive_case_facts, get_merged_case_intake
+from app.services.pdf_fields import normalize_us_state
+from app.services.uploads import confirmed_uploads
 
 # Form I-864 instructions, edition 08/24/26, Part 7, Item 10: assets must equal three times the income gap when a U.S.
 # citizen sponsors a spouse, and five times otherwise. Verified 2026-12-31,
@@ -81,7 +81,7 @@ def _low_income_issue(
     is_us_citizen: bool,
     required_income: int,
 ) -> dict[str, Any]:
-    member_count = as_int(answers.get("i864_household_members_combining_income_count")) or 0
+    member_count = whole_number(answers.get("i864_household_members_combining_income_count")) or 0
     # Item 15 often repeats the sponsor's own income, so it counts only when Item 7 lists someone else's income.
     household_income = as_float(answers.get("i864_household_income")) if member_count > 0 else None
     counted_income = max(income, household_income or 0)
@@ -148,7 +148,7 @@ def _check_i864_income_and_household(
                 actual=income,
             )
         )
-    household_size = as_int(merged.get("household_size"))
+    household_size = whole_number(merged.get("household_size"))
     if household_size is not None and household_size < 2:
         issues.append(
             build_issue(
@@ -168,6 +168,9 @@ def _check_i864_income_and_household(
         )
 
     sponsor_state = resolve_sponsor_state(merged)
+    physical_state = answers.get("petitioner_physical_state")
+    if answers.get("i864_physical_same_as_mailing") is False and value_is_answered(physical_state):
+        sponsor_state = normalize_us_state(physical_state).upper()
     known_region = i864p_region_for_state(sponsor_state)
     region = known_region or "contiguous"
     active_duty = as_bool(
@@ -267,7 +270,7 @@ def _check_i864_tax_employment_and_fees(
                 )
             )
 
-    if not value_is_answered(merged.get("reviewed_current_fees")):
+    if merged.get("reviewed_current_fees") is not True:
         issues.append(
             build_issue(
                 form_code="form_i864",
@@ -282,8 +285,6 @@ def _check_i864_tax_employment_and_fees(
 
 
 class I864FilingValidator:
-    form_code = "form_i864"
-
     def validate(self, session: Session, case_id: UUID, template_path: Path | None) -> dict[str, Any]:
         merged = get_merged_case_intake(session, case_id)
         answers = get_form_state(session, case_id, "i864")["answers"]
@@ -297,7 +298,13 @@ class I864FilingValidator:
         if template_error:
             issues.append(template_unavailable_issue("form_i864", "I-864", template_error))
 
-        required_fields = _check_i864_required_fields(issues=issues, merged=merged)
+        # The I-864 page saves the address in parts, and the I-485 page or an older case saves it as one value.
+        saved_facts = {
+            **merged,
+            "petitioner_current_address": merged.get("petitioner_current_address")
+            or merged.get("petitioner_current_address_line1"),
+        }
+        required_fields = _check_i864_required_fields(issues=issues, merged=saved_facts)
 
         active_duty, region, required_income = _check_i864_income_and_household(
             answers=answers, issues=issues, merged=merged
@@ -308,7 +315,7 @@ class I864FilingValidator:
         return form_result(
             form_code="form_i864",
             issues=issues,
-            field_count=sum(1 for key in required_fields if value_is_answered(merged.get(key))),
+            field_count=sum(1 for key in required_fields if value_is_answered(saved_facts.get(key))),
             required_field_count=len(required_fields),
             template_field_count=len(template_fields),
             template_path=template_path,

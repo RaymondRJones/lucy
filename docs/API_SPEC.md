@@ -16,7 +16,7 @@ The API has no login, so it refuses requests that other websites could send thro
   header must be `same-origin` or `none`. Anything else returns 403 with a `detail` message, before the route runs.
 - `GET` routes do not change case data and have no origin check, because generated PDFs open as plain links. CORS still
   stops other sites from reading the replies.
-- Requests with neither header, such as curl, Postman, and tests, are allowed. These checks do not stop other programs on
+- Requests with neither header, such as curl and tests, are allowed. These checks do not stop other programs on
   the same computer or, in LAN mode, other devices on the network.
 
 Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address and shared name.
@@ -32,10 +32,12 @@ Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address an
 
 - `POST /cases`
   - create a new packet workspace
+- `GET /cases`
+  - list all cases, newest first
 - `GET /cases/{case_id}`
   - fetch case summary, participants, marriage snapshot, and counts
 - `PATCH /cases/{case_id}`
-  - update case-level metadata
+  - update case-level metadata; a field that is left out stays as it is, `null` clears an email or `country_of_focus`, and a `null` `case_name` returns 422
 - `DELETE /cases/{case_id}`
   - permanently delete the case's records (also erased from the SQLite file), uploaded files, and generated PDFs, and return `kept_files` for any file that could not be deleted
 - `DELETE /cases/{case_id}/payment-files`
@@ -111,20 +113,23 @@ Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address an
   - form fields are flattened into the packet's pages so answers and barcodes print in every PDF viewer, which makes the packet non-editable; generate standalone form PDFs for editing
   - request body:
     - `state_code`: optional U.S. state or territory code used for family-based USCIS lockbox routing
-    - `carrier`: `usps` or `private`; private maps to FedEx/UPS/DHL delivery addresses
+    - `carrier`: `usps` or `private`; private maps to FedEx/UPS/DHL delivery addresses, and any other value returns 422
     - `include_upload_ids`: optional upload ID allowlist; omitted means all confirmed case uploads are considered
     - `include_supporting_evidence`: defaults to `true`; when `false`, uploaded supporting evidence PDFs are excluded so the output can be used as a forms/payment-only print draft
     - `include_generated_forms`: defaults to `true`
     - `allow_incomplete`: defaults to `true` so draft form PDFs can be generated for review
     - `g1450_payment`: optional one-request card payload for generating I-485 packet payment PDFs during assembly; the details are written only into the packet PDF. An expired card, or a number or security code that does not fit the card type, returns 400
     - `g1650_payment`: optional one-request bank payload that generates Form G-1650 payment PDFs instead; a request with both `g1450_payment` and `g1650_payment` is rejected
-    - `g1450_selected_checklist_codes`: optional payment checklist-code allowlist for the I-485 packet payment set
+    - `g1450_selected_checklist_codes`: optional payment checklist-code allowlist for the I-485 packet payment set; an empty list makes a packet without payment forms, and returns 422 when sent with card or bank details
   - generated packet PDFs follow scanner-friendly USCIS mail guidance: I-485-centered payment PDFs appear first when available or generated, then the generated cover letter/table of contents, then G-1145, the I-485 section, the I-864 section, the I-693 medical section, I-765 when applicable, and I-131 when applicable; I-130 and I-130A can now be prepared as review-draft PDFs through form ingestion, but this packet compiler remains I-485-centered and does not yet merge those petition drafts into the assembly output
   - generated packets add plain letter-size section index pages for major form/evidence segments such as I-485, I-864, I-765, and I-131, rather than relying on physical tabs, binders, folders, sticky notes, or other scanner-hostile separators
   - when `i130_filing_status` is `not_filed`, the packet also includes an I-130 section and the `form_i130` payment
   - payment PDF inclusion is limited to the I-485 packet payment set (`form_i485`, `form_i765`, and `form_i131` when applicable/payable, plus `form_i130` for a concurrent filing); G-1450 payment PDFs are generated only when fresh card details are included in the packet assembly request, and a confirmed uploaded `payment_g1450` PDF is accepted as the Payment section when the user brings their own signed Form G-1450; stale previously generated payment PDFs are not auto-merged
   - uploaded files are merged only when they are confirmed, part of the I-485 packet document order from `i-485-complete-package-req.md`, and readable; JPG and PNG uploads print upright on a letter-size page. An uploaded I-485, I-864, I-765, I-131, I-130, or I-130A is used while Lucy is missing required answers for that form (the newest readable copy, if there are several), and is skipped once Lucy can generate a complete one, with a warning either way; shared identity/I-94/photo uploads are included once in the packet rather than repeated under I-765/I-131; unreadable, non-PDF, incomplete, unmapped, and I-130/I-130A petition uploads are returned in `skipped_documents`
-  - response includes the PDF download URL, manifest JSON download URL, total page count, included/skipped document lists, warnings, and a mailing recommendation when `state_code` matches the USCIS family-based lockbox chart
+  - Form I-765 and Form I-131, generated or uploaded, are left out when `wants_i765` or `wants_i131` is `false`, even with saved answers; when it is unset, a started form is included
+  - a form that cannot be generated, for example because its PDF is open in another program, is listed in `skipped_documents` with `source_type` `generated_form` and named in `missing_form_labels`. If the packet file itself is open, the request returns 409 with a message naming the file, as do the single-form and payment-form routes
+  - the cover letter uses the separate mailing address when `beneficiary_mailing_same_as_physical` is `false`, and warns about any character its font cannot print
+  - response includes the PDF download URL, manifest JSON download URL, total page count, included/skipped document lists, `missing_form_labels`, warnings, and a mailing recommendation when `state_code` matches the USCIS family-based lockbox chart
   - manifest JSON includes generated date, selected location/carrier, total pages, included/skipped document metadata, warnings, mailing recommendation, USCIS lockbox source last-reviewed date, scanner-friendly printing guidance, app verification date, and USCIS mail-assembly guidance sources verified on `2026-05-09`
   - mailing-address content is sourced from the USCIS Lockbox Filing Locations Chart for Certain Family-Based Forms, last reviewed by USCIS on `2026-12-01` and app-verified on `2026-12-31`
 - `GET /cases/{case_id}/packet-assembly/manifests/{filename}`
@@ -137,21 +142,21 @@ Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address an
 - `GET /cases/{case_id}/checklist`
   - list case checklist items and derived facts
 - `PATCH /checklist-items/{item_id}`
-  - update manual completion status
+  - update manual completion status; for `review_current_fees` and `review_form_editions` it also saves `reviewed_current_fees` or `reviewed_current_form_editions` in the `review_confirmations` intake step, so recalculating the checklist keeps the answer
 
 ### Uploads
 
 - `POST /cases/{case_id}/uploads/request`
   - create upload metadata and return a local upload URL
 - `POST /uploads/{upload_id}/binary`
-  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file, and a PDF over 1,000 pages or an image over 110 megapixels also returns 400. A rejected file's upload request is deleted. Long filenames are shortened in `stored_filename`
+  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file, and a PDF over 1,000 pages or an image over 110 megapixels also returns 400. A rejected file's upload request is deleted. Long filenames are shortened in `stored_filename`. An upload takes one file, so a second one returns 409
 - `POST /uploads/{upload_id}/confirm`
-  - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files
+  - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files, and `kept_files` lists any that could not be deleted
   - confirming or deleting an upload refreshes an existing checklist and review
 - `GET /cases/{case_id}/uploads`
   - list uploaded files
 - `DELETE /uploads/{upload_id}`
-  - remove upload metadata and local binary file
+  - remove upload metadata and local binary file, and return `kept_files` for any file that could not be deleted
 
 ### QA
 
@@ -233,17 +238,7 @@ Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address an
 
 - The upload workflow intentionally mimics a future signed-URL architecture while staying local for MVP development.
 - Upload metadata may satisfy more than one checklist code when one document legitimately covers multiple requirements, such as a combined `I-130`/`I-130A` packet or a translated civil record that also satisfies translation certification.
-- The QA layer now cross-references extracted fields from core uploads, prioritizing authoritative forms by field so shared facts such as names, marriage dates, status details, and current addresses can be compared across the packet.
-- QA also compares selected saved intake facts against uploaded document fields and flags likely incomplete five-year address history when a recent current-address start date is present without prior address history.
-- The frontend now combines `/cases/{case_id}/checklist`, `/cases/{case_id}/uploads`, and `/content/uscis-requirements` to render form-by-form packet milestones.
 - Fee and form-edition endpoints are seed content only and should be wired to admin-maintained official references before production use.
-- I-485 ingestion answers are stored as namespaced intake steps rather than first-class tables in the MVP. The projection step maps fields with explicit question-level `db_path` metadata and enriches equivalent field-name variants for smart defaults, such as current-address city/state/ZIP, arrival place/city/state, SSN, and biographic fields.
 - I-485 question maps include `plain_language`, `deep_explanation`, and `teaching_source` metadata for UI help. The helper copy is a plain-English explanation tied to official USCIS Form I-485 sources, and it does not replace applicant review of the current USCIS instructions.
-- I-485 repeatable sections such as prior addresses and five-year employment/school/unemployment history are returned with structured `entry_fields`, `form_entry_limit`, and Part 14 overflow metadata so the UI can collect reviewable entries instead of freeform text blobs.
 - I-485 PDF imports store answer provenance per question so extracted values can be reviewed before relying on them for form-fill behavior.
 - I-485 PDF generation writes local review drafts to `storage/generated/`; incomplete or unmapped answers remain review warnings and should not be treated as filing-ready output.
-- Filing validation is non-persistent in the MVP: it reads current DB records, source-dated content, saved I-485 answers,
-  and blank PDF field names, then returns structured issues without replacing the packet QA readiness score.
-- I-765, I-131, and I-864 supplemental ingestion reuse the isolated-answer pattern and write local review drafts to `storage/generated/` from editable templates in `blank-immigration-documents/`.
-- I-130 and I-130A now use the same supplemental ingestion route family when the prescreen says the spouse petition has not been filed yet.
-- G-1450 generation can be run from the UI or local CLI. The UI path sends card details for the generation request only and reuses the same backend fee/checklist logic as the JSON-based CLI path.
