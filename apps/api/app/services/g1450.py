@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfWriter
 from pypdf.generic import ArrayObject, BooleanObject, DictionaryObject, NameObject
 from sqlmodel import Session, select
 
@@ -20,6 +20,7 @@ from app.models.entities import CaseChecklistItem, CaseRecord
 from app.services.intake import get_merged_case_intake
 from app.services.pdf_fields import (
     defined_appearance,
+    read_blank_template,
 )
 
 CARD_TYPE_APPEARANCES = {
@@ -376,7 +377,7 @@ def generate_g1450_pdf_from_payload(
         "AuthorizedPaymentAmt[0]": whole_dollar_amount(amount),
     }
 
-    reader = PdfReader(template_path)
+    reader = read_blank_template(template_path).reader
     writer = PdfWriter()
     for page in reader.pages:
         writer.add_page(page)

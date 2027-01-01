@@ -168,11 +168,60 @@ The QA pass currently flags:
 - fallback name mismatches when upload metadata conflicts with intake data and no stronger uploaded source of truth is available
 - unsigned-form flags when upload metadata marks a form as unsigned
 - missing user confirmation for current fee and form-edition review
+- filing validator findings that the checks above do not already cover, described next
+
+### Filing validator findings in QA
+
+`apps/api/app/services/rules/filing_review.py` runs last. It runs the validators for the forms on the checklist, with their
+default blank PDFs, and turns selected findings into QA issues. Each issue keeps the validator's code and carries the form's
+checklist code, so Review links to the form.
+
+| Finding | QA severity | Notes |
+| --- | --- | --- |
+| `form_i864_income_below_i864p_guideline` | `important` or `recommended` | See below |
+| `form_i864_household_size_invalid`, `form_i864_income_invalid` | `blocking` | Zero income is valid |
+| `form_i864_sponsor_state_not_confirmed` | `recommended` | Only when the income passes one region's guideline and not another's |
+| `form_i130_petitioner_not_us_citizen_standard_path`, `form_i130_adjustment_path_not_confirmed` | `blocking` | Checked even when Form I-130 is not on the checklist. Skipped when a form answer already raised the same flag |
+| `form_i130_class_of_admission_not_offered` | `important` | The form's dropdown is left blank |
+| `*_five_year_address_history_missing` | `blocking` | Once per case, only for a started form. Replaces `intake_address_history_missing` |
+| `*_source_of_truth_mismatch`, `*_cross_form_mismatch` | `important` | Once per fact, for the facts in `COMPARED_FACTS` |
+| `*_state_country_mismatch` | `important` | Once per state and country pair |
+| `*_uploaded_document_mismatch` | `important` | Marriage date and A-Number only. QA already compares the other extracted facts |
+| `form_i485_low_confidence_answers` | `important` | One issue that counts every `*_low_confidence` finding |
+| `form_g1145_email_invalid`, `form_g1145_mobile_phone_incomplete` | `recommended` | Form G-1145 is optional |
+
+Left out on purpose:
+
+- Already reported by QA: `*_missing_required` answers and evidence, questionnaire and prescreen flags, fee review, pay stubs,
+  and the missing I-485 behind Forms I-765 and I-131.
+- Not a problem in a valid case: `*_unmapped_pdf_field` fires dozens of times on a complete I-485, and the prior-marriage
+  scope findings fire on cases Lucy supports through the prior-marriage checklist item.
+- Nothing the user can fix in Review: `*_template_unavailable` and `*_template_field_mismatch`. Print packet reports a form it
+  cannot generate.
+
+When the packet uses an uploaded copy of a form, findings about the copy Lucy would print are skipped: missing address history,
+low-confidence answers, the class of admission dropdown, and unusable I-864 values. Findings about the case's facts stay.
+
+**Low income.** The income finding is never `blocking`, because blocking issues lock Print packet and a joint sponsor can
+resolve it. Lucy has no place to record a joint sponsor, so a blocking issue would lock those users out for good. As
+`important`, it keeps the case from reading `Ready to print and assemble`, and the user can acknowledge it in Review and
+continue. It drops to `recommended`, with a reminder about proof, when the Form I-864 answers show another way to qualify:
+
+- total assets (`i864_total_assets`) of at least three times the gap for a U.S. citizen's spouse, or five times otherwise
+- a household income (`i864_household_income`) that meets the guideline, with at least one person counted in
+  `i864_household_members_combining_income_count`. Without that count, the household income may only repeat an old answer.
+
+An active-duty sponsor (`spouse_us_military`) is compared with the 100% column. The household size comes from Form I-864 first,
+because I-485 Item 57 saves to the same intake key and may count fewer people. Sources, verified 2026-12-31:
+https://www.uscis.gov/i-864p and https://www.uscis.gov/sites/default/files/document/forms/i-864instr.pdf (edition 08/24/26).
+
+Two differences do not count as conflicts: the same fact written another way (`CA` and `California`, `A-123` and `123`), and a
+mailing address from Form I-765 or I-131, which those forms save over the shared current address.
 
 ## Filing validation extension API
 
 The filing validation API is a form-level preflight layer for source-of-truth DB records and saved form answers.
-It is intentionally separate from persisted packet QA:
+Packet QA reuses it, as described above, but calling the endpoint does not change stored QA:
 
 - `POST /cases/{case_id}/filing-validation` runs without deleting or rewriting `qa_issues`
 - `form_i485` validation uses the source-dated I-485 questionnaire map, saved answer provenance, and blank PDF
@@ -205,9 +254,21 @@ It is intentionally separate from persisted packet QA:
 - I-765 Items 2-4 and I-131 Part 2 Item 2 take other names as "Family name, Given name Middle name", one per line. Lines
   without a comma go to the additional information section as written, since the family name cannot be identified.
 - The I-131 map follows the 04/22/26 edition (verified 2026-12-31, https://www.uscis.gov/i-131). Contact details moved to Part 9
-  and additional information to Part 12. Part 2 Item 2 now asks for the birth date used with each other name, which Lucy leaves
-  blank with a warning. The instructions ask for a travel explanation only when Form I-131 is filed separately from Form I-485,
+  and additional information to Part 12. The instructions ask for a travel explanation only when Form I-131 is filed separately from Form I-485,
   so that checklist item is recommended rather than required.
+- I-131 Part 1 Item 13 (refugee status) is a required question, because the form asks every applicant. Lucy never proposes an
+  answer, so an I-131 finished before the question existed reads as incomplete until it is answered. A yes is flagged as outside
+  the standard case (`i131_refugee_status`), like a non-I-485 application type.
+- I-131 Part 2 Item 2 birth dates are one per line, in the order of the other names. The question is optional because most
+  applicants have no other names. A name with no readable date leaves its box blank, and more dates than names leaves them all
+  blank. Either way an `important` `i131_box_left_blank` flag and a generation warning name the names affected. Names past the
+  three rows go to Part 12 Items 3-5 with their dates. Lucy never copies the current birth date.
+- The same flag and warning cover optional I-131 boxes left blank: height, weight, daytime phone, a physical address that differs
+  from the mailing one, and the date and disposition of a prior travel document. `services/i131.py` lists them. Generation also
+  warns about a blank Social Security number (the instructions say to write N/A), a blank I-94 expiration date, and parts
+  Lucy has no questions for: replacement details, interpreter, preparer, and additional information.
+- The I-131 race question takes one answer. When the I-485 lists that race with others, every listed race is ticked. Part 7 Items
+  2-3 wrap to the box, and an answer longer than its four lines is named in the generation warnings.
 - I-130A employment history fills Employer 1 and 2 when structured and otherwise goes to Part 7. The more specific current
   employer answers win over the history's first row.
 - A critical prescreen flag, such as a denied Form I-130, is a blocking QA issue and is named in packet warnings, and the I-485 and
@@ -253,7 +314,7 @@ It is intentionally separate from persisted packet QA:
   extracted uploaded I-130/I-130A values
 - `form_i864` currently performs a sponsor preflight for identity, address, household size, employment,
   annual income, source-dated I-864P threshold comparison, and required tax evidence, backed by USCIS
-  requirement metadata and USCIS Form I-864P content verified on 2026-04-28
+  requirement metadata and USCIS Form I-864P content (2026 guidelines) verified on 2026-12-31
 - `form_g1145` is supported as an optional validator for e-notification name, email, and mobile phone fields,
   using the local blank G-1145 PDF for field-count inspection
 - `form_i765` is supported as an optional partial validator for the adjustment-pending `(c)(9)` path, checking

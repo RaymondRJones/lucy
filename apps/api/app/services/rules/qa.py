@@ -13,6 +13,7 @@ from app.content.uscis_requirements import USCIS_REQUIREMENT_BY_CHECKLIST_CODE
 from app.models.entities import CaseChecklistItem, ChecklistProgressStatus, QAIssue, UploadedDocument
 from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE, FormSources
 from app.services.rules.core import RuleEngine, RuleResult
+from app.services.rules.filing_review import FilingReview
 
 REFERENCE_REVIEW_CODES = {"review_current_fees", "review_form_editions"}
 
@@ -332,4 +333,9 @@ class QARuleEngine:
         issues: list[QAIssue] = []
         for result in self._engine.evaluate(context):
             issues.extend(result.outcome)
-        return issues
+        # Runs last because it leaves out what the rules above already report.
+        filing_issues = FilingReview(context, (issue.code for issue in issues)).issues()
+        if any(issue.code.endswith("_five_year_address_history_missing") for issue in filing_issues):
+            # The form's own finding replaces the general one, so the same gap is not listed twice.
+            issues = [issue for issue in issues if issue.code != "intake_address_history_missing"]
+        return [*issues, *filing_issues]

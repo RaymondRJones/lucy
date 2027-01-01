@@ -19,6 +19,9 @@ class Settings(BaseSettings):
 
     app_name: str = "Lucy API"
     api_prefix: str = "/api/v1"
+    # Host names the API answers to. Any other name is refused, which stops DNS rebinding.
+    allowed_hosts: list[str] = Field(default_factory=lambda: ["localhost", "127.0.0.1"])
+    # Web pages that may read replies and make changes.
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://localhost:3000",

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 import textwrap
@@ -35,9 +35,9 @@ from app.services.pdf_fields import (
     normalize_us_state,
     normalized_address_for_pdf,
     overlong_field_names,
+    read_blank_template,
     set_checkbox_values,
     set_text_values,
-    template_field_names,
     unprintable_character_warning,
     use_saved_appearances,
     without_notes,
@@ -582,6 +582,8 @@ class GeneratedI485Pdf:
     mapped_questions: list[dict[str, Any]]
     unmapped_answered_questions: list[dict[str, Any]]
     missing_template_fields: list[str]
+    # The filled form before it was written, so a packet can copy its pages without reading the file back.
+    writer: PdfWriter = field(repr=False, compare=False)
 
 
 def _digits(value: Any) -> str:
@@ -1978,10 +1980,10 @@ def generate_i485_pdf_from_answers(
             f"I-485 answers are not ready for PDF generation: {preview['generation_status']}"
         )
 
-    reader = PdfReader(template_path)
-    available_fields = template_field_names(reader)
+    template = read_blank_template(template_path)
+    reader = template.reader
     button_choices = _template_button_choices(reader)
-    payload = build_i485_pdf_field_payload(answers, available_fields, button_choices)
+    payload = build_i485_pdf_field_payload(answers, set(template.field_names), button_choices)
 
     writer = PdfWriter(clone_from=reader)
     use_saved_appearances(writer)
@@ -2030,6 +2032,7 @@ def generate_i485_pdf_from_answers(
         mapped_questions=payload.mapped_questions,
         unmapped_answered_questions=payload.unmapped_answered_questions,
         missing_template_fields=payload.missing_template_fields,
+        writer=writer,
     )
 
 

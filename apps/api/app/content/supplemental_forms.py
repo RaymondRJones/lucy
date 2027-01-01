@@ -84,9 +84,17 @@ SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
             "Enter the I-485 receipt number only if the I-485 was already filed.",
             "If Form I-131 is mailed together with Form I-485, the transcript explains that the applicant will not yet have an I-485 receipt number, so this line is left blank while the category still remains pending I-485 advance parole.",
         ),
+        "i131_refugee_status": (
+            "Every applicant answers this, even when asking only for advance parole. Most people applying through a spouse have never had refugee status, but answer from the applicant's own immigration records.",
+            "The form asks: \"Do you hold status as a refugee, were you paroled as a refugee, or are you a lawful permanent resident as a direct result of being a refugee?\" Lucy does not fill this in for you. A yes is outside the standard marriage case, because refugees have their own travel document and green card rules, so get the packet reviewed before filing. If the applicant has asylum, or you are not sure which applies, check with an immigration attorney.",
+        ),
         "beneficiary_other_names": (
-            "List other official names, spellings, maiden names, or aliases used on records.",
-            "The transcript says not to list casual nicknames used only by family or friends. Include names that appeared on applications, identity documents, or official records.",
+            "List every other name the applicant has used, including maiden names, aliases, and nicknames.",
+            "The Form I-131 instructions (edition 04/22/26) say to provide all other names ever used, including aliases, maiden name, and nicknames. Put one name on each line.",
+        ),
+        "i131_other_names_birth_dates": (
+            "For each name above, enter the date of birth used with that name, even when it is the same as the applicant's current date of birth. Use one line per name, in the same order, such as 06/14/1998 (month/day/year).",
+            "The Form I-131 instructions (edition 04/22/26) ask for the date of birth used with each other name. The first date goes with the first name, the second with the second, and so on. If you do not know one, type unknown on its line. Lucy leaves that box blank and reminds you, and never copies the current date of birth for you.",
         ),
         "beneficiary_mailing_in_care_of": (
             "Use this only if another trusted person receives mail for the applicant.",
@@ -95,6 +103,14 @@ SUPPLEMENTAL_HELP_OVERRIDES: dict[str, dict[str, tuple[str, str]]] = {
         "i131_physical_same_as_mailing": (
             "Answer whether the applicant's actual residence is the same as the mailing address.",
             "The transcript separates mailing address from physical address. If they are the same, the physical-address section can usually be blank or marked same; if different, provide where the applicant actually lives.",
+        ),
+        "beneficiary_uspid": (
+            "Most applicants leave this blank. Enter it only if the applicant was given an eMedical U.S. Parolee ID.",
+            "The form calls this the eMedical U.S. Parolee ID (USPID), if any. Copy it exactly from the applicant's parole or medical exam record.",
+        ),
+        "beneficiary_race_primary": (
+            "Choose the box that best describes the applicant's race.",
+            "The form allows more than one box. If the applicant chose more than one race on Form I-485, including this one, Lucy checks all of them here too.",
         ),
         "beneficiary_uscis_online_account_number": (
             "Use the applicant's USCIS online account number, not the petitioner's.",
@@ -495,7 +511,7 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
     {
         "id": "i131_page_01_type_identity",
         "title": "Application Type and Applicant Name",
-        "pdf_part": "Part 1, Items 5.A and Part 2, Items 1-2",
+        "pdf_part": "Part 1, Items 5.A and 13, and Part 2, Items 1-2",
         "local_pdf_pages": [1, 4, 5],
         "questions": [
             q(
@@ -523,16 +539,26 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
                 db_path="intake.i485_receipt_number",
                 help_text="May be blank for a concurrent packet draft, but needed if filing I-131 after I-485.",
             ),
+            q(
+                "i131_refugee_status",
+                "Is the applicant a refugee, were they paroled into the United States as a refugee, or do they have a green card because they were a refugee?",
+                "boolean",
+                pdf_ref="Part 1, Item 13",
+                ideal_answer=False,
+                risk_when=True,
+                risk_code="i131_refugee_status",
+            ),
             q("beneficiary_last_name", "Applicant family name", "text", pdf_ref="Part 2, Item 1.a", db_path="intake.beneficiary_last_name"),
             q("beneficiary_first_name", "Applicant given name", "text", pdf_ref="Part 2, Item 1.b", db_path="intake.beneficiary_first_name"),
             q("beneficiary_middle_name", "Applicant middle name", "text", required=False, pdf_ref="Part 2, Item 1.c", db_path="intake.beneficiary_middle_name"),
             q("beneficiary_other_names", "Other names ever used, if any (one per line: Family name, Given name Middle name)", "textarea", required=False, pdf_ref="Part 2, Item 2", db_path="intake.beneficiary_other_names"),
+            q("i131_other_names_birth_dates", "Date of birth used with each other name (one per line, in the same order as the names)", "textarea", required=False, pdf_ref="Part 2, Item 2"),
         ],
     },
     {
         "id": "i131_page_02_addresses_status",
         "title": "Address, Identifiers, and Admission",
-        "pdf_part": "Part 2, Items 3-14",
+        "pdf_part": "Part 2, Items 3-15",
         "local_pdf_pages": [5, 6, 7],
         "questions": [
             q("beneficiary_mailing_in_care_of", "Mailing address in care of name", "text", required=False, pdf_ref="Part 2, Item 3.a"),
@@ -548,6 +574,7 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_physical_city", "Physical city or town, if different", "text", required=False, pdf_ref="Part 2, Item 4.d"),
             q("beneficiary_physical_state", "Physical state, if different", "text", required=False, pdf_ref="Part 2, Item 4.e"),
             q("beneficiary_physical_zip", "Physical ZIP code, if different", "text", required=False, pdf_ref="Part 2, Item 4.f"),
+            q("beneficiary_physical_country", "Physical country, if different", "country", required=False, pdf_ref="Part 2, Item 4"),
             q("beneficiary_a_number", "Alien Registration Number, if any", "text", required=False, pdf_ref="Part 2, Item 5", db_path="intake.beneficiary_a_number"),
             q("beneficiary_country_of_birth", "Country of birth", "country", pdf_ref="Part 2, Item 6", db_path="intake.beneficiary_country_of_birth"),
             q("beneficiary_country_of_citizenship", "Country of citizenship or nationality", "country", pdf_ref="Part 2, Item 7", db_path="intake.beneficiary_country_of_citizenship"),
@@ -558,6 +585,7 @@ I131_QUESTIONNAIRE: list[dict[str, Any]] = [
             q("beneficiary_class_of_admission", "Class of Admission (COA), such as B-2", "select", pdf_ref="Part 2, Item 12", db_path="intake.beneficiary_class_of_admission", options=CLASS_OF_ADMISSION_OPTIONS),
             q("beneficiary_i94_number", "Form I-94 arrival-departure record number", "text", pdf_ref="Part 2, Item 13", db_path="intake.beneficiary_i94_number"),
             q("beneficiary_i94_expiration", "Date authorized stay expires, if any", "date", required=False, pdf_ref="Part 2, Item 14", db_path="intake.beneficiary_status_expires_on"),
+            q("beneficiary_uspid", "eMedical U.S. Parolee ID (USPID), if any", "text", required=False, pdf_ref="Part 2, Item 15"),
         ],
     },
     {
@@ -926,7 +954,7 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
         "form_key": "i131",
         "form_code": "I-131",
         "title": "Application for Travel Documents, Parole Documents, and Arrival/Departure Records",
-        "version": "i131-04-22-26-local-v1",
+        "version": "i131-04-22-26-local-v2",
         "verified_on": I131_VERIFIED_ON,
         "official_url": "https://www.uscis.gov/i-131",
         "official_pdf_url": "https://www.uscis.gov/sites/default/files/document/forms/i-131.pdf",
@@ -942,13 +970,13 @@ SUPPLEMENTAL_FORM_CONFIGS: dict[str, dict[str, Any]] = {
                 "label": "USCIS Form I-131 Instructions PDF",
                 "url": "https://www.uscis.gov/sites/default/files/document/forms/i-131instr.pdf",
                 "verified_on": I131_VERIFIED_ON,
-                "notes": "Official instructions checked for pending-I-485 advance parole evidence, identity document, I-94/status, travel explanation, and passport-style photo requirements.",
+                "notes": "Official instructions checked for pending-I-485 advance parole evidence, identity document, I-94/status, travel explanation, and passport-style photo requirements, and for other names with the birth date used with each.",
             },
             {
                 "label": "Local blank I-131 PDF",
                 "url": "blank-immigration-documents/i-131.pdf",
                 "verified_on": I131_VERIFIED_ON,
-                "notes": "Local editable template used for development PDF field mapping.",
+                "notes": "Matched the PDF on uscis.gov when checked. Used for PDF field mapping and the wording of Part 1, Item 13.",
             },
             I94_INFO_SOURCE,
         ],

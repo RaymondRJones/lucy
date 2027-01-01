@@ -5,6 +5,27 @@
 - Local API: `http://localhost:8000`
 - Prefix: `/api/v1`
 
+## Who can call the API
+
+The API has no login, so it refuses requests that other websites could send through the user's browser.
+
+- `Host` must name an entry in `GREEN_CARD_PACKET_ALLOWED_HOSTS` (default `localhost` and `127.0.0.1`, any port). Anything
+  else returns 400 with the text `Invalid host header`. This stops DNS rebinding.
+- Every method except `GET`, `HEAD`, and `OPTIONS` checks where the request came from. An `Origin` header must be listed in
+  `GREEN_CARD_PACKET_CORS_ORIGINS` or be the API's own address, such as `/docs`. Without `Origin`, a `Sec-Fetch-Site`
+  header must be `same-origin` or `none`. Anything else returns 403 with a `detail` message, before the route runs.
+- `GET` routes do not change case data and have no origin check, because generated PDFs open as plain links. CORS still
+  stops other sites from reading the replies.
+- Requests with neither header, such as curl, Postman, and tests, are allowed. These checks do not stop other programs on
+  the same computer or, in LAN mode, other devices on the network.
+
+Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address and shared name.
+
+
+## Validation errors
+
+- a request that does not match the schema returns 422 with `detail` entries of `type`, `loc`, and `msg` only; submitted values are left out because they can include card and bank numbers
+
 ## Core routes
 
 ### Case management
@@ -16,7 +37,7 @@
 - `PATCH /cases/{case_id}`
   - update case-level metadata
 - `DELETE /cases/{case_id}`
-  - permanently delete the case's records, uploaded files, and generated PDFs, and return `kept_files` for any file that could not be deleted
+  - permanently delete the case's records (also erased from the SQLite file), uploaded files, and generated PDFs, and return `kept_files` for any file that could not be deleted
 - `DELETE /cases/{case_id}/payment-files`
   - delete generated Form G-1450 and G-1650 PDFs and any packet that contains a payment form, and return `deleted_count` and `kept_files`; an uploaded payment PDF is kept
 - `POST /cases/{case_id}/invite`
@@ -123,7 +144,7 @@
 - `POST /cases/{case_id}/uploads/request`
   - create upload metadata and return a local upload URL
 - `POST /uploads/{upload_id}/binary`
-  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file
+  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file, and a PDF over 1,000 pages or an image over 110 megapixels also returns 400. A rejected file's upload request is deleted. Long filenames are shortened in `stored_filename`
 - `POST /uploads/{upload_id}/confirm`
   - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files
   - confirming or deleting an upload refreshes an existing checklist and review
@@ -135,7 +156,9 @@
 ### QA
 
 - `POST /cases/{case_id}/qa/run`
-  - run the packet completeness and cross-document consistency check
+  - run the packet completeness and cross-document consistency check, plus the filing validators for the forms on the checklist
+  - validator findings keep their `form_*` codes and carry the form's `checklist_item_code`; `docs/RULES_ENGINE.md` lists which
+    ones are included and their severity
 - `GET /cases/{case_id}/qa`
   - fetch existing issues and readiness summary, including source-backed mismatch findings
 - `GET /cases/{case_id}/readiness`
@@ -145,13 +168,13 @@
 
 - `POST /cases/{case_id}/filing-validation`
   - validate source-of-truth DB records and saved form-questionnaire answers for filing readiness
+  - does not change stored QA issues or readiness; `qa/run` applies the findings that belong in Review
   - request body is optional; by default validates `form_i485` and a sponsor preflight for `form_i864`
   - `form_i130` and `form_i130a` can be requested explicitly for partial relationship-petition and spouse-biographic validation
   - `form_i765` can be requested explicitly for partial adjustment-pending `(c)(9)` employment authorization validation
   - `form_i131` can be requested explicitly for partial pending-I-485 advance parole validation, including tracked photo-ID, I-94/status, passport-photo, and I-485-basis evidence checks
   - `form_g1145` can be requested explicitly for optional e-notification contact validation
   - optional `form_codes` narrows or expands the requested form list
-  - optional `template_paths` maps form codes to blank local PDFs for PDF field-name coverage checks
   - default I-130/I-130A template paths are auto-detected from `blank-immigration-documents/` when present
   - response includes per-form issue counts, missing required field alerts, source metadata with verification dates,
     blank-PDF template coverage, source-dated I-130/I-130A core question-map versions, first-pass I-130/I-130A

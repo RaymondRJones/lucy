@@ -259,6 +259,7 @@ def test_saving_a_blocked_prescreen_updates_the_stored_readiness():
     assert case.readiness_label == "Not ready"
 
 
+@pytest.mark.slow
 def test_blocked_prescreen_is_named_in_the_packet_warnings(tmp_path):
     session = make_session()
     case = _seeded_case(session)

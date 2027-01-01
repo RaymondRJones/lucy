@@ -42,13 +42,13 @@ from app.models.entities import CaseChecklistItem, UploadedDocument, utcnow
 from app.services.checklist import generate_checklist, get_checklist
 from app.services.cover_letter import generate_cover_letter_pdf, generate_section_index_pdf
 from app.services.evidence_images import IMAGE_TYPES, PDF_TYPE, image_to_letter_pdf
-from app.services.family_pdf import generate_g1145_pdf
+from app.services.family_pdf import GeneratedFamilyPdf, generate_g1145_pdf
 from app.services.form_ingestion import get_form_state
-from app.services.form_pdf import generate_form_pdf
+from app.services.form_pdf import GeneratedFormPdf, generate_form_pdf
 from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE, choose_form_sources
 from app.services.g1450 import generate_case_g1450_packet_from_payload, payable_checklist_items
 from app.services.g1650 import generate_case_g1650_packet_from_payload
-from app.services.i485_pdf import generate_i485_pdf
+from app.services.i485_pdf import GeneratedI485Pdf, generate_i485_pdf
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.prescreen import get_prescreen_state
 from app.services.upload_links import satisfied_checklist_codes_for_upload
@@ -463,13 +463,13 @@ def _generate_packet_form(
     form_key: str,
     values: dict[str, Any],
     allow_incomplete: bool,
-) -> tuple[str, Path, list[str]]:
+) -> tuple[str, GeneratedFamilyPdf | GeneratedFormPdf | GeneratedI485Pdf]:
     if form_key == "g1145":
         generated = generate_g1145_pdf(case_id=case_id, values=values)
-        return "Form G-1145", generated.output_path, generated.warnings
+        return "Form G-1145", generated
     if form_key == "i485":
         generated = generate_i485_pdf(session=session, case_id=case_id, allow_incomplete=allow_incomplete)
-        return "Form I-485", generated.output_path, generated.warnings
+        return "Form I-485", generated
     if form_key in {"i765", "i131", "i864", "i130", "i130a"}:
         generated = generate_form_pdf(
             session=session,
@@ -477,7 +477,7 @@ def _generate_packet_form(
             form_key=form_key,
             allow_incomplete=allow_incomplete,
         )
-        return f"Form {form_key.upper().replace('I', 'I-', 1)}", generated.output_path, generated.warnings
+        return f"Form {form_key.upper().replace('I', 'I-', 1)}", generated
     raise ValueError(f"Unsupported packet form: {form_key}")
 
 
@@ -768,25 +768,27 @@ def _append_generated_form_document(
     warnings: list[str],
 ) -> None:
     try:
-        label, path, form_warnings = _generate_packet_form(
+        label, generated = _generate_packet_form(
             session=session,
             case_id=case_id,
             form_key=form_key,
             values=values,
             allow_incomplete=allow_incomplete,
         )
-        page_count = _append_pdf_pages(writer, path)
+        pages = list(generated.writer.pages)
+        for page in pages:
+            writer.add_page(page)
         included_documents.append(
             _document_entry(
                 label=label,
-                path=path,
+                path=generated.output_path,
                 source_type="generated_form",
                 section=section,
                 form_key=form_key,
-                page_count=page_count,
+                page_count=len(pages),
             )
         )
-        warnings.extend(_relevant_form_warnings(label, form_warnings))
+        warnings.extend(_relevant_form_warnings(label, generated.warnings))
     # Expected failures only: a code bug should fail the packet, not silently omit a required form.
     except (ValueError, OSError, PyPdfError) as exc:
         skipped_documents.append(

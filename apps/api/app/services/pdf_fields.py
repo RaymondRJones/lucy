@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 import re
 import textwrap
+from threading import Lock
 from typing import Any
 
 from pypdf import PdfReader, PdfWriter
@@ -260,6 +264,42 @@ def template_field_names(reader: PdfReader) -> set[str]:
         if field_name:
             names.add(str(field_name))
     return names
+
+
+@dataclass(frozen=True)
+class BlankTemplate:
+    """A parsed blank PDF. It is shared between requests, so read it or clone it, but never change it."""
+
+    reader: PdfReader
+    field_names: frozenset[str]
+
+
+# Parsing a template costs several times more than copying a parsed one. This holds every USCIS form Lucy fills.
+MAX_CACHED_TEMPLATES = 12
+_templates: OrderedDict[tuple[Path, int, int], BlankTemplate] = OrderedDict()
+_templates_lock = Lock()
+
+
+def read_blank_template(template_path: Path) -> BlankTemplate:
+    """Returns a parsed blank PDF, reusing the last parse until the file changes."""
+    stat = template_path.stat()
+    key = (template_path.resolve(), stat.st_mtime_ns, stat.st_size)
+    with _templates_lock:
+        template = _templates.get(key)
+        if template is None:
+            reader = PdfReader(template_path)
+            template = BlankTemplate(reader, frozenset(template_field_names(reader)))
+            try:
+                # pypdf parses lazily from one file position, which threads cannot share. Copying loads everything now.
+                PdfWriter(clone_from=reader)
+            except ValueError:
+                # Generators repair these templates in place, so each caller needs its own.
+                return template
+            _templates[key] = template
+            if len(_templates) > MAX_CACHED_TEMPLATES:
+                _templates.popitem(last=False)
+        _templates.move_to_end(key)
+        return template
 
 
 def annotation_full_name(annotation: Any) -> str | None:

@@ -56,6 +56,9 @@ npm run dev:api
 
 The `npm run` commands find the virtual environment on either system.
 
+In a git worktree, skip the install. The `npm run` commands use the main checkout's environment with the worktree's own
+code. If the worktree changes `apps/api/pyproject.toml` or `requirements-dev.lock`, they ask you to create one there.
+
 ### Web
 
 ```bash
@@ -75,8 +78,9 @@ npm run dev:lan
 ```
 
 The command detects your LAN IPv4 address, starts the API on `0.0.0.0:8000`, starts the web app on
-`0.0.0.0:3000`, points the frontend at the API on the same host name used in the browser, and opens
-CORS only for the LAN web origins plus localhost. It prints a friendly `.local` URL when your machine
+`0.0.0.0:3000`, points the frontend at the API on the same host name used in the browser, and lets
+the API accept only the two addresses it prints plus localhost. Opening Lucy by any other name for this
+computer is refused; pass that name with `--name`. It prints a friendly `.local` URL when your machine
 advertises one, plus a numeric fallback:
 
 ```text
@@ -109,10 +113,51 @@ it automatically; the numeric fallback works when name lookup does not.
 Only use LAN mode on a trusted network. Anyone who can reach the shared URL while it is running may
 be able to view or edit local case data in `storage/app.db` and uploaded/generated files.
 
+### Who can reach the API
+
+Lucy has no login. The API answers only to `localhost` and `127.0.0.1`, and accepts changes only from pages on ports 3000
+to 3002 of this computer, so other websites open in your browser cannot read or change your case. To use another address
+or port without LAN mode, set these JSON lists before starting the API:
+
+```bash
+export GREEN_CARD_PACKET_ALLOWED_HOSTS='["localhost", "127.0.0.1"]'
+export GREEN_CARD_PACKET_CORS_ORIGINS='["http://localhost:3005"]'
+```
+
+Command-line tools such as curl still work, so these checks do not stop another program on your computer or, in LAN mode,
+another device on your network. Details are in [docs/API_SPEC.md](docs/API_SPEC.md).
+
 ### Removing personal data
 
 Card and bank details are written only into the packet PDF. After printing, use **Delete payment files** on the packet
 page. To remove a whole case, including its uploads and generated PDFs, open the case menu and choose **Delete this case**.
+
+Deleting a case also erases its records from the database file. Earlier versions of Lucy left deleted records readable
+inside `storage/app.db`. To erase those leftovers, stop Lucy and run this once. It keeps your saved cases:
+
+```bash
+node scripts/python.mjs -m app.cli.clean_database
+```
+
+It does not change backups or other copies of `storage/`.
+
+
+### Browser tests
+
+Install the test browser once, then run the suite:
+
+```bash
+npm exec --workspace web -- playwright install --only-shell chromium
+npm run test:web
+```
+
+The suite clicks through the main flows in Chromium: a new case, evidence uploads, packet assembly and payment deletion,
+case deletion, review, and a phone-width pass. It builds the web app and starts its own API and web servers on free ports
+with a temporary database and temporary folders, so it never touches `storage/` and can run beside `npm run dev:api` and
+`npm run dev:web`. It uses only made-up people and a published test card number.
+
+Pass Playwright options after `--`, such as `npm run test:web -- -g "case menu"`. When a test fails, the output gives the
+command that opens its trace.
 
 ## Import existing evidence
 

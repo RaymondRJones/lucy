@@ -7,7 +7,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfWriter
 from pypdf.generic import NameObject
 from sqlmodel import Session
 
@@ -20,6 +20,7 @@ from app.services.g1450 import (
     use_saved_appearances,
     whole_dollar_amount,
 )
+from app.services.pdf_fields import read_blank_template
 
 # Field names come from the 06/03/25 template, verified 2026-10-30 at https://www.uscis.gov/g-1650.
 # The applicant and account holder name fields share short names, so these use qualified names.
@@ -109,7 +110,7 @@ def generate_g1650_pdf_from_payload(
     }
 
     # Clone rather than copy pages: qualified field names rely on the template's field hierarchy.
-    writer = PdfWriter(clone_from=PdfReader(template_path))
+    writer = PdfWriter(clone_from=read_blank_template(template_path).reader)
     use_saved_appearances(writer)
     for page in writer.pages:
         writer.update_page_form_field_values(page, text_values, auto_regenerate=False)

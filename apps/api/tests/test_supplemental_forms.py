@@ -16,6 +16,7 @@ from app.services.form_ingestion import (
     build_form_fill_preview,
     build_form_intake_projection,
     evaluate_form_answers,
+    get_form_state,
     import_form_answers_from_case_data,
     save_form_page_answers,
 )
@@ -92,6 +93,7 @@ def sample_i131_answers() -> dict[str, object]:
     return {
         "i131_application_type": "advanced_parole_i485_pending",
         "i131_i485_receipt_number": "",
+        "i131_refugee_status": False,
         "beneficiary_last_name": "Sample",
         "beneficiary_first_name": "Avery",
         "beneficiary_middle_name": "Maria",
@@ -1164,6 +1166,42 @@ def test_i131_generated_pdf_fills_weight_digit_fields(tmp_path):
     assert field_value("P3_Line4_Pound1[0]") == "1"
     assert field_value("P3_Line4_Pound2[0]") == "3"
     assert field_value("P3_Line4_Pound3[0]") == "5"
+
+
+def test_i131_finished_before_the_refugee_question_keeps_its_answers_and_reads_as_incomplete():
+    session = make_session()
+    case = create_case(session)
+    saved = {key: value for key, value in sample_i131_answers().items() if key != "i131_refugee_status"}
+    for page in SUPPLEMENTAL_FORM_CONFIGS["i131"]["pages"]:
+        page_answers = {question["id"]: saved[question["id"]] for question in page["questions"] if question["id"] in saved}
+        save_form_page_answers(session, case.id, "i131", page["id"], page_answers)
+    import_form_answers_from_case_data(session, case.id, "i131")
+
+    preview = build_form_fill_preview(session, case.id, "i131")
+    assert [item["question_id"] for item in preview["missing_required"]] == ["i131_refugee_status"]
+    assert preview["generation_status"] == "incomplete"
+    assert saved.items() <= get_form_state(session, case.id, "i131")["answers"].items()
+
+
+@pytest.mark.parametrize(
+    ("i131_race", "ticked"),
+    [("white", {"White", "Asian"}), ("black", {"Black"})],
+)
+def test_i131_race_differing_from_the_i485_list_wins(tmp_path, i131_race, ticked):
+    session = make_session()
+    case = create_case(session)
+    save_i485_page_answers(session, case.id, "page_09_children_biographic", {"beneficiary_race": ["white", "asian"]})
+    save_form_page_answers(session, case.id, "i131", "i131_page_03_biographic", {"beneficiary_race_primary": i131_race})
+
+    result = generate_form_pdf(session=session, case_id=case.id, form_key="i131", output_path=tmp_path / "i131.pdf")
+    fields = PdfReader(result.output_path).get_fields() or {}
+
+    assert {
+        race
+        for race in ("Asian", "Black", "White", "Hawaiian", "American")
+        for field in fields.values()
+        if field.get("/T") == f"P3_Line2_Race_{race}[0]" and field.get("/V") not in (None, "/Off")
+    } == ticked
 
 
 def test_i131_pdf_generation_uses_case_weight_when_form_answer_is_missing(tmp_path):

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
@@ -327,8 +327,8 @@ def test_filing_validation_flags_i864_income_below_i864p_threshold():
 
     form = report["forms"][0]
     assert "form_i864_income_below_i864p_guideline" in issue_codes(report)
-    assert form["metadata"]["i864p_version"] == "i864p-2025"
-    assert form["metadata"]["i864p_required_income"] == 26437
+    assert form["metadata"]["i864p_version"] == "i864p-2026"
+    assert form["metadata"]["i864p_required_income"] == 27050
 
 
 def test_filing_validation_flags_missing_i864_tax_evidence():
@@ -518,7 +518,7 @@ def test_filing_validation_i131_flags_missing_travel_facts_and_evidence():
     assert "form_i131_beneficiary_i94_evidence_missing_required" in codes
     assert "form_i131_beneficiary_passport_bio_evidence_missing_required" in codes
     assert "form_i131_beneficiary_passport_photos_evidence_missing_required" in codes
-    assert report["forms"][0]["source"]["questionnaire_version"] == "i131-04-22-26-local-v1"
+    assert report["forms"][0]["source"]["questionnaire_version"] == "i131-04-22-26-local-v2"
 
 
 def test_filing_validation_i131_passes_with_core_facts_and_evidence():
@@ -1034,7 +1034,7 @@ def test_filing_validation_route_returns_structured_form_issues():
 
         response = client.post(
             f"/api/v1/cases/{case.id}/filing-validation",
-            json={"form_codes": ["form_i485"], "template_paths": {"form_i485": "missing-template.pdf"}},
+            json={"form_codes": ["form_i485"]},
         )
 
         assert response.status_code == 200
@@ -1042,6 +1042,30 @@ def test_filing_validation_route_returns_structured_form_issues():
         assert payload["summary"]["status"] == "blocked"
         assert payload["forms"][0]["form_code"] == "form_i485"
         assert any(issue["code"].endswith("_missing_required") for issue in payload["forms"][0]["issues"])
+    finally:
+        app.dependency_overrides.clear()
+        session.close()
+
+
+def test_filing_validation_route_ignores_a_client_chosen_template_path(tmp_path):
+    outside_pdf = tmp_path / "outside.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    writer.write(outside_pdf)
+    client, session = make_client_session()
+    try:
+        case = create_case(session)
+        session.commit()
+        url = f"/api/v1/cases/{case.id}/filing-validation"
+
+        default = client.post(url, json={"form_codes": ["form_i485"]}).json()["forms"]
+        requested = client.post(
+            url, json={"form_codes": ["form_i485"], "template_paths": {"form_i485": str(outside_pdf)}}
+        ).json()["forms"]
+
+        assert requested == default
+        assert "outside.pdf" not in str(requested)
+        assert "template_paths" not in client.get("/openapi.json").text
     finally:
         app.dependency_overrides.clear()
         session.close()
@@ -1097,7 +1121,7 @@ def test_filing_validation_capabilities_route_lists_templates_and_roadmap():
         assert by_code["form_i765"]["status"] == "partial"
         assert by_code["form_i131"]["status"] == "partial"
         assert by_code["form_i131"]["template_field_count"] > 0
-        assert by_code["form_i131"]["source"]["questionnaire_version"] == "i131-04-22-26-local-v1"
+        assert by_code["form_i131"]["source"]["questionnaire_version"] == "i131-04-22-26-local-v2"
         assert by_code["form_i130"]["status"] == "partial"
         i130_template_path = by_code["form_i130"]["default_template_path"]
         assert i130_template_path is None or i130_template_path.lower().endswith("i-130.pdf")

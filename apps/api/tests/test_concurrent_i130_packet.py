@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from pypdf import PdfReader
+import pytest
 from test_g1650 import TEMPLATE, bank_payload
 from test_packet_assembly import add_checklist_item, add_confirmed_upload, create_case, make_session
 
@@ -15,6 +16,8 @@ from app.services.form_ingestion import build_form_fill_preview
 from app.services.form_pdf import build_form_pdf_field_payload
 from app.services.intake import upsert_intake_step
 from app.services.packet_assembly import assemble_packet_pdf
+
+pytestmark = pytest.mark.slow
 
 
 def _seed(session, tmp_path, status: str | None, codes: list[str]):

@@ -360,6 +360,7 @@ def build_profile(seed: int) -> Profile:
             "i765_eligibility_category": "c9_pending_i485",
             "i765_arrested_or_convicted": False,
             "i131_application_type": "advanced_parole_i485_pending",
+            "i131_refugee_status": False,
             "i131_physical_same_as_mailing": True,
             "i131_removal_proceedings": False,
             "i131_prior_reentry_refugee_document": False,
@@ -478,6 +479,7 @@ def build_profile(seed: int) -> Profile:
                 "beneficiary_physical_city": prior_city,
                 "beneficiary_physical_state": prior_state,
                 "beneficiary_physical_zip": prior_zip,
+                "beneficiary_physical_country": "United States",
             }
         )
     answers["g1145_email"] = answers["beneficiary_email"]

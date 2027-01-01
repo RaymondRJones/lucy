@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 
@@ -22,16 +22,25 @@ from app.cli.seed_happy_path import (
     seed_i485,
     seed_supplemental_form,
 )
+from app.content.supplemental_forms import get_supplemental_form_config
 from app.core.config import settings
 from app.db.session import get_session
 from app.main import app
-from app.models.entities import AuditLog, CaseRecord, MarriageRecord, UploadedDocument
+from app.models.entities import AuditLog, CaseRecord, MarriageRecord, QAIssue, UploadedDocument
 from app.services import form_readiness
 from app.services import uploads as uploads_service
 from app.services.case_removal import CASE_TABLES
 from app.services.checklist import generate_checklist
+from app.services.filing_validation import validate_case_filings
+from app.services.form_ingestion import get_form_state, save_form_page_answers
 from app.services.g1450 import validate_g1450_payload
-from app.services.i485 import save_i485_page_answers
+from app.services.i485 import (
+    I485_QUESTIONNAIRE,
+    get_i485_state,
+    import_i485_answers_from_upload,
+    save_i485_page_answers,
+)
+from app.services.intake import upsert_intake_step
 from app.services.packet_assembly import PAYMENT_DETAILS_WARNING, assemble_packet_pdf
 from app.services.qa import run_qa
 
@@ -128,6 +137,7 @@ def _issue_codes(client: TestClient, case_id: str) -> set[str]:
     return {issue["code"] for issue in client.get(f"{API}/cases/{case_id}/qa").json()["issues"]}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("image_format", ["JPEG", "PNG"])
 def test_image_evidence_prints_as_a_letter_page(client, session, tmp_path, image_format):
     case_id = _case(client)
@@ -170,7 +180,14 @@ def test_upload_type_comes_from_the_file_contents(client, session):
     upload_id, rejected = _send(client, case_id, "joint_lease", b"not a pdf", "lease.pdf")
     assert rejected.status_code == 400
     assert "not a readable PDF" in rejected.json()["detail"]
-    assert client.post(f"{API}/uploads/{upload_id}/confirm", json={}).status_code == 400
+    assert client.post(f"{API}/uploads/{upload_id}/confirm", json={}).status_code == 404
+    assert client.get(f"{API}/cases/{case_id}/uploads").json() == []
+
+    request = client.post(
+        f"{API}/cases/{case_id}/uploads/request",
+        json={"checklist_item_code": "joint_lease", "original_filename": "lease.pdf", "mime_type": "application/pdf"},
+    ).json()
+    assert client.post(f"{API}/uploads/{request['upload_id']}/confirm", json={}).status_code == 400
 
     _, accepted = _send(client, case_id, "joint_lease", _image_bytes("PNG"), "lease.pdf")
     assert accepted.json()["mime_type"] == "image/png"
@@ -267,6 +284,7 @@ def test_packet_keeps_a_signed_upload_until_lucy_has_the_answers(client, session
     assert any(warning.startswith("Form I-485: this packet uses your uploaded copy") for warning in packet["warnings"])
 
 
+@pytest.mark.slow
 def test_packet_says_when_a_generated_form_replaces_an_upload(session, tmp_path):
     case = _seed_complete_case(session)
 
@@ -391,6 +409,7 @@ def test_packet_rejects_a_bad_card_instead_of_leaving_out_payment(client, sessio
     assert response.json()["detail"] == "The card has expired."
 
 
+@pytest.mark.slow
 def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, tmp_path):
     case_id = _case(client)
     packet = client.post(
@@ -411,6 +430,7 @@ def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, 
     assert list(generated.glob(f"{case_id}-*.pdf"))
 
 
+@pytest.mark.slow
 def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, tmp_path):
     case_id = _case(client)
     client.post(f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX"})
@@ -419,6 +439,7 @@ def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, 
     assert (settings.generated_dir / f"{case_id}-full-packet.pdf").exists()
 
 
+@pytest.mark.slow
 def test_deleting_a_case_removes_its_records_and_files_only(client, session, tmp_path):
     kept_id, removed_id = _case(client), _case(client)
     for case_id in (kept_id, removed_id):
@@ -471,6 +492,7 @@ def _case_without_form_uploads(session: Session) -> CaseRecord:
     return case
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     ("unfinished", "expected", "is_ready"),
     [
@@ -495,6 +517,7 @@ def test_review_and_packet_agree_on_a_combined_i130_upload(
     assert ("i130a_missing_required_answers" in {issue.code for issue in issues}) is not is_ready
 
 
+@pytest.mark.slow
 def test_an_unusable_form_upload_does_not_count_as_the_form(session, tmp_path):
     case = _create_case(session, "Unusable upload")
     _seed_base_intake(session, case, sample_answers())
@@ -510,6 +533,7 @@ def test_an_unusable_form_upload_does_not_count_as_the_form(session, tmp_path):
     assert sum("your uploaded copy cannot be used" in warning for warning in result.warnings) == 2
 
 
+@pytest.mark.slow
 def test_packet_prints_only_the_newest_copy_of_a_form(session, tmp_path):
     case = _create_case(session, "Two copies")
     _seed_base_intake(session, case, sample_answers())
@@ -627,3 +651,291 @@ def test_a_usable_i485_upload_settles_answers_missing_in_lucy(session):
 
     _add_form_upload(session, case, "form_i485", "signed.pdf", _pdf_bytes())
     assert "i485_missing_required_answers" not in {issue.code for issue in run_qa(session, case.id)[0]}
+
+
+READY = "Ready to print and assemble"
+LOW_INCOME = "form_i864_income_below_i864p_guideline"
+
+
+def _answer_form(session: Session, case: CaseRecord, form_key: str, **changes) -> None:
+    saved = get_form_state(session, case.id, form_key)["answers"]
+    for page in get_supplemental_form_config(form_key)["pages"]:
+        ids = {question["id"] for question in page["questions"]}
+        if ids & changes.keys():
+            answers = {key: value for key, value in {**saved, **changes}.items() if key in ids}
+            save_form_page_answers(session, case.id, form_key, page["id"], answers)
+    session.commit()
+
+
+def _answer_i485(session: Session, case: CaseRecord, **changes) -> None:
+    saved = get_i485_state(session, case.id)["answers"]
+    for page in I485_QUESTIONNAIRE:
+        ids = {question["id"] for question in page["questions"]}
+        if ids & changes.keys():
+            answers = {key: value for key, value in {**saved, **changes}.items() if key in ids}
+            save_i485_page_answers(session, case.id, page["id"], answers)
+    session.commit()
+
+
+def _review(session: Session, case: CaseRecord) -> tuple[dict[str, QAIssue], str]:
+    issues, summary = run_qa(session, case.id)
+    codes = [issue.code for issue in issues]
+    assert len(codes) == len(set(codes))
+    return {issue.code: issue for issue in issues}, summary["label"]
+
+
+def test_low_income_keeps_a_complete_case_from_reading_ready(client, session):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i864", household_size=2, annual_income=5000)
+
+    response = client.post(f"{API}/cases/{case.id}/qa/run").json()
+
+    assert [issue["code"] for issue in response["issues"]] == [LOW_INCOME]
+    issue = response["issues"][0]
+    assert issue["checklist_item_code"] == "form_i864"
+    # Blocking would lock printing for good, because Lucy cannot record a joint sponsor.
+    assert issue["severity"] == "important"
+    assert response["summary"]["label"] == "Ready for final review"
+    for text in ("$5,000", "$27,050", "assets", "household member", "joint sponsor"):
+        assert text in issue["description"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "severity"),
+    [
+        ({"annual_income": 27050}, None),
+        # Above the 2025 guideline but below the 2026 one.
+        ({"annual_income": 26500}, "important"),
+        ({"annual_income": 20000, "i864_total_assets": 21149}, "important"),
+        # A U.S. citizen's spouse needs assets of three times the gap: 3 x 7,050.
+        ({"annual_income": 20000, "i864_total_assets": 21150}, "recommended"),
+        (
+            {
+                "annual_income": 20000,
+                "i864_household_income": 40000,
+                "i864_household_members_combining_income_count": 1,
+            },
+            "recommended",
+        ),
+        # With nobody else counted, a household total may be left over from an earlier income answer.
+        ({"annual_income": 20000, "i864_household_income": 40000}, "important"),
+        ({"annual_income": 22000, "spouse_us_military": True}, None),
+        ({"annual_income": 30000, "petitioner_current_state": "Alaska"}, "important"),
+        ({"annual_income": 30000, "petitioner_current_state": "California"}, None),
+    ],
+)
+def test_low_income_finding_follows_how_the_sponsor_qualifies(session, answers, severity):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i864", **{"i864_total_assets": 0, **answers})
+
+    issues, label = _review(session, case)
+
+    assert {code: issue.severity for code, issue in issues.items()} == ({LOW_INCOME: severity} if severity else {})
+    assert (label == READY) is (severity is None)
+
+
+def test_a_sponsor_with_no_income_can_still_proceed(session):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i864", annual_income=0, employment_status="unemployed", i864_total_assets=0)
+
+    issues, _ = _review(session, case)
+
+    assert LOW_INCOME in issues
+    assert "blocking" not in {issue.severity for issue in issues.values()}
+
+
+def test_income_check_uses_the_i864_household_size(session):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i864", household_size=5, annual_income=40000)
+    # I-485 Item 57 may count fewer people, and both answers are saved under one key.
+    _answer_i485(session, case, household_size=2)
+
+    issues, _ = _review(session, case)
+
+    assert set(issues) == {LOW_INCOME}
+    assert "household of 5" in issues[LOW_INCOME].description
+
+
+def test_an_unlisted_sponsor_state_matters_only_near_the_guideline(session):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i864", annual_income=30000, petitioner_current_state="AE")
+    assert set(_review(session, case)[0]) == {"form_i864_sponsor_state_not_confirmed"}
+
+    _answer_form(session, case, "i864", annual_income=95000)
+    assert _review(session, case) == ({}, READY)
+
+
+def test_an_uploaded_form_settles_findings_about_the_copy_lucy_would_print(session, monkeypatch):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i864", household_size=1, annual_income=5000)
+    assert set(_review(session, case)[0]) == {"form_i864_household_size_invalid", LOW_INCOME}
+
+    _add_form_upload(session, case, "form_i864", "signed-i864.pdf", _pdf_bytes())
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda _s, _c, key: 3 if key == "i864" else 0)
+
+    # The income is a fact about the case, so it is still worth checking against the uploaded form.
+    assert set(_review(session, case)[0]) == {LOW_INCOME}
+
+
+def test_missing_address_history_is_reported_once_and_settled_by_an_upload(session, monkeypatch):
+    case = _case_without_form_uploads(session)
+    moved_in = (date.today() - timedelta(days=400)).isoformat()
+    history = "beneficiary_prior_address_history"
+    dates = {"beneficiary_address_since": moved_in, "beneficiary_current_address_since": moved_in}
+    _answer_i485(session, case, beneficiary_address_since=moved_in, **{history: []})
+    _answer_form(session, case, "i130a", beneficiary_address_since=moved_in, **{history: []})
+    upsert_intake_step(session, case.id, "moved", {**dates, history: []})
+    session.commit()
+
+    issues, label = _review(session, case)
+    reported = [code for code in issues if "address_history" in code]
+    assert reported == ["form_i485_five_year_address_history_missing"]
+    assert issues[reported[0]].severity == "blocking"
+    assert label == "Not ready"
+
+    for code in ("form_i485", "form_i130a"):
+        _add_form_upload(session, case, code, f"{code}.pdf", _pdf_bytes())
+    uploaded = {"i485", "i130a"}
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda _s, _c, key: 3 if key in uploaded else 0)
+    reported = [code for code in _review(session, case)[0] if "address_history" in code]
+    assert reported == ["intake_address_history_missing"]
+
+
+def test_a_fact_that_differs_between_forms_is_reported_once(session):
+    case = _case_without_form_uploads(session)
+    _answer_form(session, case, "i131", beneficiary_date_of_birth="1999-09-09")
+
+    issues, label = _review(session, case)
+
+    assert set(issues) == {"form_i485_beneficiary_date_of_birth_source_of_truth_mismatch"}
+    issue = next(iter(issues.values()))
+    assert issue.checklist_item_code == "form_i485"
+    assert issue.title == "Beneficiary date of birth differs between forms"
+    assert "other saved answers have '1999-09-09'" in issue.description
+    assert label == "Ready for final review"
+
+
+def test_facts_written_differently_are_not_a_conflict(session):
+    case = _case_without_form_uploads(session)
+    _answer_i485(
+        session,
+        case,
+        beneficiary_a_number="123456789",
+        beneficiary_i94_number="12345678901",
+        petitioner_country_of_birth="United States",
+        beneficiary_current_state="CA",
+    )
+    _answer_form(session, case, "i130", beneficiary_current_state="California")
+    _answer_form(session, case, "i864", petitioner_country_of_birth="USA")
+    # Saved last, because each form page also saves its own copy of these numbers.
+    _answer_form(session, case, "i131", beneficiary_a_number="A-123-456-789", beneficiary_i94_number="123456789 01")
+
+    assert _review(session, case) == ({}, READY)
+
+
+def test_a_separate_mailing_address_is_not_a_conflict(session):
+    case = _case_without_form_uploads(session)
+    mailing = {"address_line1": "PO Box 12", "city": "Berkeley", "zip": "94701"}
+    _answer_form(session, case, "i765", **{f"beneficiary_mailing_{key}": value for key, value in mailing.items()})
+
+    assert _review(session, case) == ({}, READY)
+
+
+def test_a_state_with_a_foreign_country_is_reported_once(session):
+    case = _case_without_form_uploads(session)
+    shared = {"beneficiary_last_shared_state": "TX", "beneficiary_last_shared_country": "Colombia"}
+    _answer_form(session, case, "i130", **shared)
+
+    issues, _ = _review(session, case)
+
+    assert set(issues) == {"form_i130_beneficiary_last_shared_country_state_country_mismatch"}
+    assert "TX, Colombia" in next(iter(issues.values())).description
+
+
+def test_imported_answers_to_check_are_one_issue(session):
+    case = _case_without_form_uploads(session)
+    fields = {"beneficiary_first_name": "Avery", "beneficiary_last_name": "Garcia"}
+    upload = _add_form_upload(
+        session, case, "form_i485", "scan.pdf", _pdf_bytes(), extraction_confidence=0.42, extracted_fields=fields
+    )
+    import_i485_answers_from_upload(session, case.id, upload.id, overwrite=True)
+    session.commit()
+
+    issues, _ = _review(session, case)
+
+    assert issues["form_i485_low_confidence_answers"].title == "2 imported I-485 answers need checking"
+    assert not any(code.endswith("_low_confidence") for code in issues)
+
+
+@pytest.mark.parametrize(
+    ("facts", "code"),
+    [
+        ({"petitioner_citizenship_status": "lpr"}, "form_i130_petitioner_not_us_citizen_standard_path"),
+        (
+            {"beneficiary_location": "abroad", "i130_filing_status": "not_filed"},
+            "form_i130_adjustment_path_not_confirmed",
+        ),
+    ],
+)
+def test_a_case_outside_the_supported_path_is_blocked(client, session, facts, code):
+    case_id = _case(client)
+    client.post(f"{API}/cases/{case_id}/intake/step", json={"step_key": "scope", "payload": facts})
+    client.post(f"{API}/cases/{case_id}/checklist/generate")
+
+    response = client.post(f"{API}/cases/{case_id}/qa/run").json()
+
+    assert {issue["code"]: issue["severity"] for issue in response["issues"]}[code] == "blocking"
+
+
+def test_e_notification_details_never_block(session):
+    case = _case_without_form_uploads(session)
+    upsert_intake_step(session, case.id, "contact", {"g1145_email": "avery", "g1145_mobile_phone": "555-0100"})
+    session.commit()
+
+    issues, label = _review(session, case)
+
+    assert {code: issue.severity for code, issue in issues.items()} == {
+        "form_g1145_email_invalid": "recommended",
+        "form_g1145_mobile_phone_incomplete": "recommended",
+    }
+    assert label == "Ready for final review"
+
+
+def test_review_does_not_repeat_what_it_already_reports(client, session):
+    _case(client)
+    case = session.exec(select(CaseRecord)).one()
+
+    codes = set(_review(session, case)[0])
+
+    assert validate_case_filings(session, case.id)["summary"]["issue_counts"]["blocking"] > 20
+    assert {"missing_form_i485", "missing_form_i864", "missing_sponsor_tax_return"} <= codes
+    assert not any(code.startswith("form_") for code in codes)
+
+
+def test_saved_answers_are_compared_with_the_newest_upload(session):
+    case = _case_without_form_uploads(session)
+    married = get_i485_state(session, case.id)["answers"]["marriage_date"]
+    code = "form_i130_marriage_date_uploaded_document_mismatch"
+
+    def upload(version: int, marriage_date: str) -> None:
+        fields = {"marriage_date": marriage_date}
+        name = f"{version}.pdf"
+        _add_form_upload(session, case, "form_i130", name, _pdf_bytes(), version=version, extracted_fields=fields)
+
+    upload(1, "2001-01-01")
+    assert code in _review(session, case)[0]
+    upload(2, married)
+    assert code not in _review(session, case)[0]
+
+
+def test_upload_filename_from_the_client_cannot_leave_the_upload_folder_or_be_too_long(client: TestClient):
+    case_id = _case(client)
+
+    for name in ("../../outside.pdf", "C:\\Windows\\outside.pdf", f"{'long name ' * 25}.pdf"):
+        upload_id, response = _send(client, case_id, "photos_together", _pdf_bytes(), name)
+
+        assert response.status_code == 200
+        stored = settings.upload_dir / response.json()["stored_filename"]
+        assert stored.resolve().parent == settings.upload_dir.resolve()
+        assert stored.name.startswith(upload_id)
+        assert stored.is_file()

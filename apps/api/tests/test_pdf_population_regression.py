@@ -77,6 +77,8 @@ from app.services.pdf_fields import (
     add_unit_fields,
 )
 
+pytestmark = pytest.mark.slow
+
 TEMPLATE_DIR = Path("blank-immigration-documents")
 QUESTIONNAIRE_FORMS = ("i485", *SUPPLEMENTAL_FORM_KEYS)
 ALL_FORMS = (*QUESTIONNAIRE_FORMS, "g1145", "g1450", "g1650")
@@ -293,7 +295,7 @@ def expected_i131(p: Profile) -> Expected:
             "Part9_Line2_MobilePhone[0]": p["beneficiary_mobile_phone"],
             "Part9_Line3_Email[0]": p["beneficiary_email"],
         },
-        on={"Part2_Line8_Gender[1]" if p["beneficiary_sex"] == "male" else "Part2_Line8_Gender[0]"},
+        on={"Part2_Line8_Gender[1]" if p["beneficiary_sex"] == "male" else "Part2_Line8_Gender[0]", "P1_Line13_YesNo[1]"},
     )
     expected.unit(p.beneficiary_unit, "Part2_Line3_Unit[1]", "Part2_Line3_Unit[0]", "Part2_Line3_Unit[2]", "Part2_Line3_AptSteFlrNumber[0]")
     return expected
@@ -797,6 +799,8 @@ CONDITIONAL_QUESTIONS_NOT_ON_THE_STANDARD_PATH: dict[str, set[str]] = {
     "i131": {
         "beneficiary_mailing_postal_code",
         "beneficiary_mailing_province",
+        # The profiles were not paroled, so they have no USPID.
+        "beneficiary_uspid",
         "i131_prior_advance_parole_date",
         "i131_prior_advance_parole_disposition",
         "i131_prior_reentry_refugee_document_date",

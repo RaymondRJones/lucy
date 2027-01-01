@@ -18,6 +18,10 @@ export const DONE_STATUSES = new Set(["uploaded", "almost_done", "approved", "co
 export const NOT_EVIDENCE_CODES = new Set(["payment_g1450"]);
 
 export function getSatisfiedChecklistCodes(upload: UploadRecord) {
+  // An upload that failed partway has a record but no usable file.
+  if (upload.upload_status !== "confirmed") {
+    return [];
+  }
   const extraCodes = Array.isArray(upload.extracted_fields.satisfies_checklist_codes)
     ? upload.extracted_fields.satisfies_checklist_codes.filter((value): value is string => typeof value === "string" && value.length > 0)
     : [];
