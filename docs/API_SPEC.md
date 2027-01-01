@@ -15,13 +15,17 @@
   - fetch case summary, participants, marriage snapshot, and counts
 - `PATCH /cases/{case_id}`
   - update case-level metadata
+- `DELETE /cases/{case_id}`
+  - permanently delete the case's records, uploaded files, and generated PDFs, and return `kept_files` for any file that could not be deleted
+- `DELETE /cases/{case_id}/payment-files`
+  - delete generated Form G-1450 and G-1650 PDFs and any packet that contains a payment form, and return `deleted_count` and `kept_files`; an uploaded payment PDF is kept
 - `POST /cases/{case_id}/invite`
   - create a collaborator invitation record
 
 ### Intake
 
 - `POST /cases/{case_id}/intake/step`
-  - save or replace one intake step payload
+  - save or replace one intake step payload; a household size that is not a whole number of 1 or more, a non-numeric annual income, or an invalid marriage date returns 422. The prescreen and form page saves apply the same checks
 - `GET /cases/{case_id}/intake`
   - return step history plus merged intake state
 - `POST /cases/{case_id}/intake/submit`
@@ -91,14 +95,14 @@
     - `include_supporting_evidence`: defaults to `true`; when `false`, uploaded supporting evidence PDFs are excluded so the output can be used as a forms/payment-only print draft
     - `include_generated_forms`: defaults to `true`
     - `allow_incomplete`: defaults to `true` so draft form PDFs can be generated for review
-    - `g1450_payment`: optional one-request card payload for generating I-485 packet payment PDFs during assembly; card details are not saved
+    - `g1450_payment`: optional one-request card payload for generating I-485 packet payment PDFs during assembly; the details are written only into the packet PDF. An expired card, or a number or security code that does not fit the card type, returns 400
     - `g1650_payment`: optional one-request bank payload that generates Form G-1650 payment PDFs instead; a request with both `g1450_payment` and `g1650_payment` is rejected
     - `g1450_selected_checklist_codes`: optional payment checklist-code allowlist for the I-485 packet payment set
   - generated packet PDFs follow scanner-friendly USCIS mail guidance: I-485-centered payment PDFs appear first when available or generated, then the generated cover letter/table of contents, then G-1145, the I-485 section, the I-864 section, the I-693 medical section, I-765 when applicable, and I-131 when applicable; I-130 and I-130A can now be prepared as review-draft PDFs through form ingestion, but this packet compiler remains I-485-centered and does not yet merge those petition drafts into the assembly output
   - generated packets add plain letter-size section index pages for major form/evidence segments such as I-485, I-864, I-765, and I-131, rather than relying on physical tabs, binders, folders, sticky notes, or other scanner-hostile separators
   - when `i130_filing_status` is `not_filed`, the packet also includes an I-130 section and the `form_i130` payment
   - payment PDF inclusion is limited to the I-485 packet payment set (`form_i485`, `form_i765`, and `form_i131` when applicable/payable, plus `form_i130` for a concurrent filing); G-1450 payment PDFs are generated only when fresh card details are included in the packet assembly request, and a confirmed uploaded `payment_g1450` PDF is accepted as the Payment section when the user brings their own signed Form G-1450; stale previously generated payment PDFs are not auto-merged
-  - uploaded files are merged only when they are confirmed, part of the I-485 packet document order from `i-485-complete-package-req.md`, stored as PDFs, and readable by `pypdf` or the local PDF normalization fallback; when generated forms are included, uploaded copies of generated forms such as I-485/I-864/I-765/I-131/G-1145 are skipped to avoid duplicate forms; shared identity/I-94/photo uploads are included once in the packet rather than repeated under I-765/I-131; unreadable, non-PDF, incomplete, unmapped, and I-130/I-130A petition uploads are returned in `skipped_documents`
+  - uploaded files are merged only when they are confirmed, part of the I-485 packet document order from `i-485-complete-package-req.md`, and readable; JPG and PNG uploads print upright on a letter-size page. An uploaded I-485, I-864, I-765, I-131, I-130, or I-130A is used while Lucy is missing required answers for that form (the newest readable copy, if there are several), and is skipped once Lucy can generate a complete one, with a warning either way; shared identity/I-94/photo uploads are included once in the packet rather than repeated under I-765/I-131; unreadable, non-PDF, incomplete, unmapped, and I-130/I-130A petition uploads are returned in `skipped_documents`
   - response includes the PDF download URL, manifest JSON download URL, total page count, included/skipped document lists, warnings, and a mailing recommendation when `state_code` matches the USCIS family-based lockbox chart
   - manifest JSON includes generated date, selected location/carrier, total pages, included/skipped document metadata, warnings, mailing recommendation, USCIS lockbox source last-reviewed date, scanner-friendly printing guidance, app verification date, and USCIS mail-assembly guidance sources verified on `2026-05-09`
   - mailing-address content is sourced from the USCIS Lockbox Filing Locations Chart for Certain Family-Based Forms, last reviewed by USCIS on `2026-12-01` and app-verified on `2026-12-31`
@@ -119,9 +123,10 @@
 - `POST /cases/{case_id}/uploads/request`
   - create upload metadata and return a local upload URL
 - `POST /uploads/{upload_id}/binary`
-  - send the PDF/JPG/JPEG/PNG file; the local MVP default limit is `100 MB` per file
+  - send the PDF/JPG/JPEG/PNG file; the type is read from the file contents, and anything else, including a locked or damaged PDF, returns 400. The local MVP default limit is `100 MB` per file
 - `POST /uploads/{upload_id}/confirm`
-  - finalize metadata such as language, translation flag, and document type
+  - finalize metadata such as language, translation flag, and document type; `replace_existing: true` deletes the checklist item's earlier files
+  - confirming or deleting an upload refreshes an existing checklist and review
 - `GET /cases/{case_id}/uploads`
   - list uploaded files
 - `DELETE /uploads/{upload_id}`

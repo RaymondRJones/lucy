@@ -153,8 +153,8 @@ The QA pass currently flags:
   U.S.-citizen-spouse niche or that raise potentially serious inadmissibility/legal-review concerns
 - I-485 ingestion flags are surfaced in packet QA so the main readiness score cannot ignore blocking
   I-485 risk answers or important outside-niche answers
-- I-765, I-131, and I-864 ingestion pages evaluate their own completion and form-generation blockers; shared
-  mapped fields are projected into intake, while deeper QA integration remains a follow-up
+- I-130, I-130A, I-765, I-131, and I-864 answers: once a form is started, its missing required answers block readiness and its
+  risk flags become QA issues
 - I-130 and I-130A use the same isolated supplemental-form pattern when the prescreen branch says the spouse
   petition has not been filed yet
 - Smart defaults use the backend intake projection plus direct field aliases for repeated facts across I-130,
@@ -214,8 +214,10 @@ It is intentionally separate from persisted packet QA:
   I-130 validators report it as blocking, so a case cannot read as ready while prescreen is blocked. Saving a blocked prescreen reruns QA so the stored label updates at once.
 - Saving prescreen answers or an I-485 or supplemental form page rebuilds an existing checklist, keeping completion statuses, so an
   answer such as a prior marriage adds its evidence item without a manual rebuild. Cases with no checklist yet are left alone.
-- Missing required I-485 answers are a blocking QA issue, so a case with a started I-485 cannot read as ready to print. The
-  stored readiness label updates the next time QA runs.
+  Once a case has been reviewed, the same saves, form imports, and upload changes also rerun QA (`refresh_case_review`).
+- Missing required I-485 answers are a blocking QA issue, so a case with a started I-485 cannot read as ready to print.
+- `choose_form_sources` in `form_readiness.py` decides for both QA and the packet whether each form is generated or taken from an
+  upload. A form counts as done when every required answer is saved or a readable uploaded copy will be used in its place, so a case can be ready without uploading the forms Lucy generates.
 - Other names entered on the I-485 are shared through intake and proposed to the I-765 and I-131 as one name per line.
 - `value_is_answered` in `apps/api/app/services/case_facts.py` is the one definition of an answered value. False and 0 are
   answers. Blank strings and lists or dicts holding only blanks are not, so a cleared form control does not block a proposal.
