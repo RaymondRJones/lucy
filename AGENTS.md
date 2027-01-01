@@ -67,6 +67,7 @@ npm run build:web
 Notes:
 
 - The `npm run` Python commands go through `scripts/python.mjs`, which finds `.venv313` on Windows, macOS, and Linux.
+- In a git worktree those commands use the main checkout's environment with the worktree's code, so do not create another `.venv313` unless they ask for one. Run other Python commands through `node scripts/python.mjs` too: the main checkout's Python on its own would run the main checkout's code.
 - `npm run lint:api` runs Ruff. CI (`.github/workflows/ci.yml`) runs all of these on every pull request, plus a dependency audit.
 - `npm run check:uscis` compares stored editions, fee and address review dates, the family-based lockbox table, and blank templates with live USCIS pages. `.github/workflows/uscis-updates.yml` runs it daily and opens an issue on any difference.
 - `apps/api/tests/test_print_output.py` renders generated forms at print resolution and decodes every PDF417 barcode. Run it after changing PDF generation or replacing a template.
