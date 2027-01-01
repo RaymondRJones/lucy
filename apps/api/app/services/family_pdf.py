@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -604,6 +604,8 @@ class GeneratedFamilyPdf:
     mapped_field_count: int
     missing_template_fields: list[str]
     warnings: list[str]
+    # The filled form before it was written, so a packet can copy its pages without reading the file back.
+    writer: PdfWriter = field(repr=False, compare=False)
 
 
 def _normalize_choice(value: Any) -> Any:
@@ -1231,6 +1233,7 @@ def _generate_family_pdf_from_payload(
         mapped_field_count=len(payload.mapped_fields),
         missing_template_fields=payload.missing_template_fields,
         warnings=warnings,
+        writer=writer,
     )
 
 
