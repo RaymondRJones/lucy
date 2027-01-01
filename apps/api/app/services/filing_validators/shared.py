@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from pypdf import PdfReader
 from sqlmodel import Session, select
 
 from app.content.family_questionnaires import (
@@ -42,7 +41,7 @@ from app.models.entities import UploadedDocument
 from app.services.case_facts import value_is_answered
 from app.services.form_ingestion import get_form_case_intake
 from app.services.intake import get_merged_case_intake
-from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state
+from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state, read_blank_template
 from app.services.prescreen import get_prescreen_state
 
 BLANK_DOCUMENTS_DIR = Path("blank-immigration-documents")
@@ -213,17 +212,9 @@ def inspect_template_fields(template_path: Path) -> tuple[set[str], str | None]:
     if not template_path.exists():
         return set(), f"Template PDF not found: {template_path}"
     try:
-        reader = PdfReader(template_path)
-        fields = reader.get_fields() or {}
+        return set(read_blank_template(template_path).field_names), None
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return set(), f"Template PDF could not be read: {exc}"
-    names: set[str] = set()
-    for name, field in fields.items():
-        names.add(str(name))
-        field_name = field.get("/T")
-        if field_name:
-            names.add(str(field_name))
-    return names, None
 
 
 def template_metadata(template_path: Path) -> dict[str, Any]:
@@ -239,7 +230,7 @@ def template_metadata(template_path: Path) -> dict[str, Any]:
         }
     try:
         content = template_path.read_bytes()
-        reader = PdfReader(template_path)
+        reader = read_blank_template(template_path).reader
         fields = reader.get_fields() or {}
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return {

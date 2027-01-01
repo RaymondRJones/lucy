@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfWriter
 from pypdf.generic import NameObject
 from sqlmodel import Session
 
@@ -32,9 +32,9 @@ from app.services.pdf_fields import (
     field_length_warning,
     fill_continuation_slots,
     overlong_field_names,
+    read_blank_template,
     set_checkbox_values,
     set_text_values,
-    template_field_names,
     unprintable_character_warning,
     use_saved_appearances,
 )
@@ -967,9 +967,9 @@ def generate_form_pdf_from_answers(
             f"{config['form_code']} answers are not ready for PDF generation: {preview['generation_status']}"
         )
 
-    reader = PdfReader(final_template_path)
-    available_fields = template_field_names(reader)
-    payload = build_form_pdf_field_payload(normalized_form_key, answers, available_fields)
+    template = read_blank_template(final_template_path)
+    reader = template.reader
+    payload = build_form_pdf_field_payload(normalized_form_key, answers, set(template.field_names))
 
     try:
         writer = PdfWriter(clone_from=reader)
