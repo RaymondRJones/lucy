@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import date
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from uuid import UUID
 from pypdf import PdfReader
 from sqlmodel import Session, select
 
+from app.content.admission_classes import normalize_class_of_admission
 from app.content.family_questionnaires import (
     FAMILY_FORM_SOURCES,
     FAMILY_FORMS_VERIFIED_ON,
@@ -39,9 +41,9 @@ from app.content.i864_poverty_guidelines import (
 from app.content.supplemental_forms import get_supplemental_form_config
 from app.content.uscis_requirements import USCIS_REQUIREMENTS, VERIFIED_ON
 from app.models.entities import UploadedDocument
-from app.services.case_facts import value_is_answered
+from app.services.case_facts import decimal_number, value_is_answered
 from app.services.form_ingestion import get_form_case_intake
-from app.services.intake import get_merged_case_intake
+from app.services.intake import country_name, get_merged_case_intake
 from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state
 from app.services.prescreen import get_prescreen_state
 
@@ -106,6 +108,28 @@ def normalize_scalar(value: Any) -> str | None:
     if isinstance(value, (int, float)):
         return str(value)
     return " ".join(str(value).strip().lower().split()) or None
+
+
+def _comparable_fact(field_key: str, value: Any) -> Any:
+    if field_key.endswith("_a_number"):
+        return "".join(char for char in str(value) if char.isdigit()).lstrip("0")
+    if field_key.endswith(("_i94_number", "_passport_number")):
+        return "".join(char for char in str(value) if char.isalnum()).lower()
+    if "country" in field_key:
+        return "us" if is_us_country(value) else normalize_scalar(country_name(value))
+    if field_key.endswith("_state"):
+        return normalize_us_state(value).lower()
+    if field_key.endswith("_class_of_admission"):
+        return normalize_class_of_admission(value).lower()
+    number = decimal_number(value)
+    return number if number is not None else normalize_scalar(value)
+
+
+def facts_match(field_key: str, first: Any, second: Any) -> bool:
+    """Returns whether two saved values state the same fact, ignoring how each is written."""
+    if normalize_scalar(first) == normalize_scalar(second):
+        return True
+    return _comparable_fact(field_key, first) == _comparable_fact(field_key, second)
 
 
 def as_bool(value: Any) -> bool:
@@ -190,7 +214,7 @@ def resolve_sponsor_state(merged: dict[str, Any]) -> str | None:
     ):
         value = merged.get(key)
         if value_is_answered(value):
-            return str(value).strip().upper()
+            return normalize_us_state(value).upper()
     address = str(
         merged.get("petitioner_current_address")
         or merged.get("petitioner_mailing_address")
@@ -208,22 +232,27 @@ def resolve_sponsor_state(merged: dict[str, Any]) -> str | None:
     return None
 
 
+@lru_cache(maxsize=32)
+def _template_field_names(template_path: Path, modified_ns: int) -> frozenset[str]:
+    # Review runs on every save, so each blank PDF is parsed once until its file changes.
+    names: set[str] = set()
+    for name, field in (PdfReader(template_path).get_fields() or {}).items():
+        names.add(str(name))
+        field_name = field.get("/T")
+        if field_name:
+            names.add(str(field_name))
+    return frozenset(names)
+
+
 def inspect_template_fields(template_path: Path) -> tuple[set[str], str | None]:
     """Returns a blank PDF's field names and any error from reading it."""
     if not template_path.exists():
         return set(), f"Template PDF not found: {template_path}"
     try:
-        reader = PdfReader(template_path)
-        fields = reader.get_fields() or {}
+        names = _template_field_names(template_path.resolve(), template_path.stat().st_mtime_ns)
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return set(), f"Template PDF could not be read: {exc}"
-    names: set[str] = set()
-    for name, field in fields.items():
-        names.add(str(name))
-        field_name = field.get("/T")
-        if field_name:
-            names.add(str(field_name))
-    return names, None
+    return set(names), None
 
 
 def template_metadata(template_path: Path) -> dict[str, Any]:
@@ -331,7 +360,7 @@ def append_cross_form_mismatch_issues(
         other_value = other_values.get(field_key)
         if not value_is_answered(current_value) or not value_is_answered(other_value):
             continue
-        if normalize_scalar(current_value) == normalize_scalar(other_value):
+        if facts_match(field_key, current_value, other_value):
             continue
         issues.append(
             build_issue(
@@ -425,10 +454,13 @@ def append_uploaded_document_mismatch_issues(
     current_values: dict[str, Any],
     field_labels: dict[str, str],
 ) -> None:
-    """Adds an issue for each fact that differs from an uploaded form's extracted data."""
-    for upload in uploads:
-        if upload.checklist_item_code not in checklist_codes:
-            continue
+    """Adds an issue for each fact that differs from the newest uploaded form's extracted data."""
+    newest = {
+        upload.checklist_item_code: upload
+        for upload in sorted(uploads, key=lambda item: (item.created_at.timestamp(), item.version))
+        if upload.checklist_item_code in checklist_codes
+    }
+    for upload in newest.values():
         extracted_fields = upload.extracted_fields if isinstance(upload.extracted_fields, dict) else {}
         if not extracted_fields:
             continue
@@ -437,7 +469,7 @@ def append_uploaded_document_mismatch_issues(
             extracted_value = extracted_fields.get(field_key)
             if not value_is_answered(current_value) or not value_is_answered(extracted_value):
                 continue
-            if normalize_scalar(current_value) == normalize_scalar(extracted_value):
+            if facts_match(field_key, current_value, extracted_value):
                 continue
             issues.append(
                 build_issue(

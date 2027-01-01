@@ -327,8 +327,8 @@ def test_filing_validation_flags_i864_income_below_i864p_threshold():
 
     form = report["forms"][0]
     assert "form_i864_income_below_i864p_guideline" in issue_codes(report)
-    assert form["metadata"]["i864p_version"] == "i864p-2025"
-    assert form["metadata"]["i864p_required_income"] == 26437
+    assert form["metadata"]["i864p_version"] == "i864p-2026"
+    assert form["metadata"]["i864p_required_income"] == 27050
 
 
 def test_filing_validation_flags_missing_i864_tax_evidence():
