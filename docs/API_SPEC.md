@@ -5,6 +5,22 @@
 - Local API: `http://localhost:8000`
 - Prefix: `/api/v1`
 
+## Who can call the API
+
+The API has no login, so it refuses requests that other websites could send through the user's browser.
+
+- `Host` must name an entry in `GREEN_CARD_PACKET_ALLOWED_HOSTS` (default `localhost` and `127.0.0.1`, any port). Anything
+  else returns 400 with the text `Invalid host header`. This stops DNS rebinding.
+- Every method except `GET`, `HEAD`, and `OPTIONS` checks where the request came from. An `Origin` header must be listed in
+  `GREEN_CARD_PACKET_CORS_ORIGINS` or be the API's own address, such as `/docs`. Without `Origin`, a `Sec-Fetch-Site`
+  header must be `same-origin` or `none`. Anything else returns 403 with a `detail` message, before the route runs.
+- `GET` routes do not change case data and have no origin check, because generated PDFs open as plain links. CORS still
+  stops other sites from reading the replies.
+- Requests with neither header, such as curl, Postman, and tests, are allowed. These checks do not stop other programs on
+  the same computer or, in LAN mode, other devices on the network.
+
+Both settings are JSON lists. `npm run dev:lan` sets them for the LAN address and shared name.
+
 ## Core routes
 
 ### Case management
@@ -151,7 +167,6 @@
   - `form_i131` can be requested explicitly for partial pending-I-485 advance parole validation, including tracked photo-ID, I-94/status, passport-photo, and I-485-basis evidence checks
   - `form_g1145` can be requested explicitly for optional e-notification contact validation
   - optional `form_codes` narrows or expands the requested form list
-  - optional `template_paths` maps form codes to blank local PDFs for PDF field-name coverage checks
   - default I-130/I-130A template paths are auto-detected from `blank-immigration-documents/` when present
   - response includes per-form issue counts, missing required field alerts, source metadata with verification dates,
     blank-PDF template coverage, source-dated I-130/I-130A core question-map versions, first-pass I-130/I-130A
