@@ -541,7 +541,6 @@ def validate_case_filing_records(
             session,
             case_id,
             form_codes=payload.form_codes,
-            template_paths=payload.template_paths,
         )
     )
 

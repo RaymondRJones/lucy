@@ -260,7 +260,6 @@ class QAResultsRead(BaseModel):
 
 class FilingValidationRequest(BaseModel):
     form_codes: list[str] | None = None
-    template_paths: dict[str, str] = Field(default_factory=dict)
 
 
 class FilingValidationIssueRead(BaseModel):

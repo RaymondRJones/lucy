@@ -1880,7 +1880,7 @@
             "description": "curl -X POST {{api_base_url}}/api/v1/cases/{{case_id}}/filing-validation -H 'Content-Type: application/json' -d '{...}'",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"form_codes\": [\n    \"form_i130\",\n    \"form_i130a\",\n    \"form_i765\",\n    \"form_i131\",\n    \"form_g1145\"\n  ],\n  \"template_paths\": {\n    \"form_i131\": \"missing-template.pdf\"\n  }\n}"
+              "raw": "{\n  \"form_codes\": [\n    \"form_i130\",\n    \"form_i130a\",\n    \"form_i765\",\n    \"form_i131\",\n    \"form_g1145\"\n  ]\n}"
             }
           },
           "event": [
