@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import date
-from functools import lru_cache
 import hashlib
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from pypdf import PdfReader
 from sqlmodel import Session, select
 
 from app.content.admission_classes import normalize_class_of_admission
@@ -44,7 +42,7 @@ from app.models.entities import UploadedDocument
 from app.services.case_facts import decimal_number, value_is_answered
 from app.services.form_ingestion import get_form_case_intake
 from app.services.intake import country_name, get_merged_case_intake
-from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state
+from app.services.pdf_fields import US_STATE_CODES, is_us_country, normalize_us_state, read_blank_template
 from app.services.prescreen import get_prescreen_state
 
 BLANK_DOCUMENTS_DIR = Path("blank-immigration-documents")
@@ -232,27 +230,14 @@ def resolve_sponsor_state(merged: dict[str, Any]) -> str | None:
     return None
 
 
-@lru_cache(maxsize=32)
-def _template_field_names(template_path: Path, modified_ns: int) -> frozenset[str]:
-    # Review runs on every save, so each blank PDF is parsed once until its file changes.
-    names: set[str] = set()
-    for name, field in (PdfReader(template_path).get_fields() or {}).items():
-        names.add(str(name))
-        field_name = field.get("/T")
-        if field_name:
-            names.add(str(field_name))
-    return frozenset(names)
-
-
 def inspect_template_fields(template_path: Path) -> tuple[set[str], str | None]:
     """Returns a blank PDF's field names and any error from reading it."""
     if not template_path.exists():
         return set(), f"Template PDF not found: {template_path}"
     try:
-        names = _template_field_names(template_path.resolve(), template_path.stat().st_mtime_ns)
+        return set(read_blank_template(template_path).field_names), None
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return set(), f"Template PDF could not be read: {exc}"
-    return set(names), None
 
 
 def template_metadata(template_path: Path) -> dict[str, Any]:
@@ -268,7 +253,7 @@ def template_metadata(template_path: Path) -> dict[str, Any]:
         }
     try:
         content = template_path.read_bytes()
-        reader = PdfReader(template_path)
+        reader = read_blank_template(template_path).reader
         fields = reader.get_fields() or {}
     except Exception as exc:  # noqa: BLE001  # pragma: no cover - defensive around malformed local PDFs
         return {

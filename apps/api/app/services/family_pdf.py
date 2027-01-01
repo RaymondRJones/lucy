@@ -23,9 +23,9 @@ from app.services.pdf_fields import (
     fill_continuation_slots,
     normalize_us_state,
     overlong_field_names,
+    read_blank_template,
     set_checkbox_values,
     set_text_values,
-    template_field_names,
     unprintable_character_warning,
     use_saved_appearances,
     without_notes,
@@ -1197,7 +1197,7 @@ def _generate_family_pdf_from_payload(
     if not template_path.exists():
         raise ValueError(f"{payload.form_code} PDF template not found: {template_path}")
 
-    reader = PdfReader(template_path)
+    reader = read_blank_template(template_path).reader
     writer = _pdf_writer_from_reader(reader)
     use_saved_appearances(writer)
     set_text_values(writer, payload.text_values)
@@ -1249,8 +1249,8 @@ def generate_i130_pdf(
     final_template_path = template_path or DEFAULT_FAMILY_TEMPLATE_PATHS["i130"]
     if not final_template_path.exists():
         raise ValueError(f"form_i130 PDF template not found: {final_template_path}")
-    reader = PdfReader(final_template_path)
-    payload = build_i130_pdf_field_payload(values, template_field_names(reader))
+    template = read_blank_template(final_template_path)
+    payload = build_i130_pdf_field_payload(values, set(template.field_names))
     return _generate_family_pdf_from_payload(
         case_id=case_id,
         form_key="i130",
@@ -1274,8 +1274,8 @@ def generate_i130a_pdf(
     final_template_path = template_path or DEFAULT_FAMILY_TEMPLATE_PATHS["i130a"]
     if not final_template_path.exists():
         raise ValueError(f"form_i130a PDF template not found: {final_template_path}")
-    reader = PdfReader(final_template_path)
-    payload = build_i130a_pdf_field_payload(values, template_field_names(reader))
+    template = read_blank_template(final_template_path)
+    payload = build_i130a_pdf_field_payload(values, set(template.field_names))
     return _generate_family_pdf_from_payload(
         case_id=case_id,
         form_key="i130a",
@@ -1298,8 +1298,8 @@ def generate_g1145_pdf(
     final_template_path = template_path or DEFAULT_FAMILY_TEMPLATE_PATHS["g1145"]
     if not final_template_path.exists():
         raise ValueError(f"form_g1145 PDF template not found: {final_template_path}")
-    reader = PdfReader(final_template_path)
-    payload = build_g1145_pdf_field_payload(values, template_field_names(reader))
+    template = read_blank_template(final_template_path)
+    payload = build_g1145_pdf_field_payload(values, set(template.field_names))
     return _generate_family_pdf_from_payload(
         case_id=case_id,
         form_key="g1145",
