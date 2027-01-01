@@ -11,19 +11,49 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request makes the run for the previous push pointless. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      api: ${{ steps.scope.outputs.api }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      # HEAD is the pull request merged into its base, so its first parent is the base.
+      - id: scope
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          echo "$files"
+          if [ -n "$files" ] && ! grep -qvE '^(apps/web|docs)/|\.md$' <<< "$files"; then
+            echo "api=false" >> "$GITHUB_OUTPUT"
+          fi
+
   api:
+    needs: changes
+    # Skipped only for pull requests that change nothing but the web app and docs, and for the weekly advisory check.
+    # Everything else runs, even when the changes job itself fails.
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.api != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: apps/api/requirements-dev.lock
       - run: pip install -r apps/api/requirements-dev.lock
       - run: ruff check apps/api
       - run: pytest apps/api/tests
 
   web:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
