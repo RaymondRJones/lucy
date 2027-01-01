@@ -26,9 +26,12 @@ from app.core.config import settings
 from app.db.session import get_session
 from app.main import app
 from app.models.entities import AuditLog, CaseRecord, MarriageRecord, UploadedDocument
+from app.services import form_readiness
+from app.services import uploads as uploads_service
 from app.services.case_removal import CASE_TABLES
 from app.services.checklist import generate_checklist
 from app.services.g1450 import validate_g1450_payload
+from app.services.i485 import save_i485_page_answers
 from app.services.packet_assembly import PAYMENT_DETAILS_WARNING, assemble_packet_pdf
 from app.services.qa import run_qa
 
@@ -402,7 +405,7 @@ def test_payment_details_stay_in_the_packet_and_can_be_deleted(client, session, 
     client.post(f"{API}/cases/{case_id}/g1450/generate", json={**CARD, "selected_checklist_codes": ["form_i485"]})
     assert len(list(generated.glob(f"{case_id}-*-g-1450.pdf"))) == 1
 
-    assert client.delete(f"{API}/cases/{case_id}/payment-files").json() == {"deleted_count": 3}
+    assert client.delete(f"{API}/cases/{case_id}/payment-files").json() == {"deleted_count": 3, "kept_files": []}
     assert list(generated.glob(f"{case_id}-*-g-1450.pdf")) == []
     assert list(generated.glob(f"{case_id}-full-packet*")) == []
     assert list(generated.glob(f"{case_id}-*.pdf"))
@@ -412,7 +415,7 @@ def test_deleting_payment_files_keeps_a_packet_without_payment(client, session, 
     case_id = _case(client)
     client.post(f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX"})
 
-    assert client.delete(f"{API}/cases/{case_id}/payment-files").json() == {"deleted_count": 0}
+    assert client.delete(f"{API}/cases/{case_id}/payment-files").json() == {"deleted_count": 0, "kept_files": []}
     assert (settings.generated_dir / f"{case_id}-full-packet.pdf").exists()
 
 
@@ -423,7 +426,7 @@ def test_deleting_a_case_removes_its_records_and_files_only(client, session, tmp
         client.post(f"{API}/cases/{case_id}/qa/run")
         client.post(f"{API}/cases/{case_id}/packet-assembly/generate", json={"state_code": "TX"})
 
-    assert client.delete(f"{API}/cases/{removed_id}").status_code == 204
+    assert client.delete(f"{API}/cases/{removed_id}").status_code == 200
 
     assert client.get(f"{API}/cases/{removed_id}").status_code == 404
     assert [case["id"] for case in client.get(f"{API}/cases").json()] == [kept_id]
@@ -434,3 +437,193 @@ def test_deleting_a_case_removes_its_records_and_files_only(client, session, tmp
     assert (settings.generated_dir / f"{kept_id}-full-packet.pdf").exists()
     assert len(list((tmp_path / "uploads").iterdir())) == 1
     assert client.delete(f"{API}/cases/{removed_id}").status_code == 404
+
+
+def _add_form_upload(session: Session, case: CaseRecord, code: str, name: str, content: bytes, **fields) -> UploadedDocument:
+    (settings.upload_dir / name).write_bytes(content)
+    upload = UploadedDocument(
+        case_id=case.id,
+        checklist_item_code=code,
+        original_filename=name,
+        stored_filename=name,
+        upload_status="confirmed",
+        **{"mime_type": "application/pdf", **fields},
+    )
+    session.add(upload)
+    session.commit()
+    return upload
+
+
+def _forms_printed(result) -> list[str]:
+    return [
+        f"{item['source_type']}:{item['form_key'] or item['checklist_item_code']}"
+        for item in result.included_documents
+        if (item["form_key"] or item["checklist_item_code"] or "").removeprefix("form_") in {"i130", "i130a", "i485", "i864"}
+    ]
+
+
+def _case_without_form_uploads(session: Session) -> CaseRecord:
+    case = _seed_complete_case(session)
+    for upload in session.exec(select(UploadedDocument)).all():
+        if (upload.checklist_item_code or "").startswith("form_"):
+            session.delete(upload)
+    session.commit()
+    return case
+
+
+@pytest.mark.parametrize(
+    ("unfinished", "expected", "is_ready"),
+    [
+        # Lucy's I-130 replaces the upload, so the I-130A inside that upload is not printed either.
+        ("i130a", ["generated_form:i130", "generated_form:i130a"], False),
+        ("i130", ["upload:form_i130"], True),
+    ],
+)
+def test_review_and_packet_agree_on_a_combined_i130_upload(
+    session, tmp_path, monkeypatch, unfinished, expected, is_ready
+):
+    case = _case_without_form_uploads(session)
+    combined = {"satisfies_checklist_codes": ["form_i130", "form_i130a"]}
+    _add_form_upload(session, case, "form_i130", "combined.pdf", _pdf_bytes(), extracted_fields=combined)
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda _s, _c, key: 3 if key == unfinished else 0)
+
+    issues, summary = run_qa(session, case.id)
+    result = assemble_packet_pdf(session=session, case_id=case.id, state_code="TX", output_dir=tmp_path / "packet")
+
+    assert [form for form in _forms_printed(result) if "i130" in form] == expected
+    assert (summary["label"] == "Ready to print and assemble") is is_ready
+    assert ("i130a_missing_required_answers" in {issue.code for issue in issues}) is not is_ready
+
+
+def test_an_unusable_form_upload_does_not_count_as_the_form(session, tmp_path):
+    case = _create_case(session, "Unusable upload")
+    _seed_base_intake(session, case, sample_answers())
+    session.commit()
+    generate_checklist(session, case.id)
+    _add_form_upload(session, case, "form_i864", "photo.jpg", _image_bytes("JPEG"), mime_type="image/jpeg")
+    _add_form_upload(session, case, "form_i485", "broken.pdf", b"%PDF-1.7 broken")
+
+    issues, _ = run_qa(session, case.id)
+    result = assemble_packet_pdf(session=session, case_id=case.id, state_code="TX", output_dir=tmp_path / "packet")
+
+    assert {"missing_form_i864", "missing_form_i485"} <= {issue.code for issue in issues}
+    assert sum("your uploaded copy cannot be used" in warning for warning in result.warnings) == 2
+
+
+def test_packet_prints_only_the_newest_copy_of_a_form(session, tmp_path):
+    case = _create_case(session, "Two copies")
+    _seed_base_intake(session, case, sample_answers())
+    session.commit()
+    _add_form_upload(session, case, "form_i485", "old.pdf", _pdf_bytes(), version=1)
+    newest = _add_form_upload(session, case, "form_i485", "new.pdf", _pdf_bytes(), version=2)
+
+    result = assemble_packet_pdf(session=session, case_id=case.id, state_code="TX", output_dir=tmp_path / "packet")
+
+    printed = [item["upload_id"] for item in result.included_documents if item["checklist_item_code"] == "form_i485"]
+    assert printed == [str(newest.id)]
+
+
+def test_sixteen_bit_scans_keep_their_shading(tmp_path):
+    from app.services.evidence_images import image_to_letter_pdf
+
+    path = tmp_path / "scan.png"
+    Image.new("I;16", (200, 200), 32768).save(path)
+    page = PdfReader(image_to_letter_pdf(path)).pages[0].images[0].image.convert("L")
+
+    assert 118 <= page.getpixel((page.width // 2, page.height // 2)) <= 138
+
+
+def test_multi_picture_jpegs_are_stored_as_jpegs(client, session):
+    output = BytesIO()
+    photo = Image.new("RGB", (200, 100), "red")
+    photo.save(output, "MPO", save_all=True, append_images=[photo])
+
+    _, sent = _send(client, _case(client), "marriage_certificate", output.getvalue(), "photo.jpg", "image/jpeg")
+
+    assert sent.json()["mime_type"] == "image/jpeg"
+
+
+def test_a_locked_pdf_is_rejected_before_it_can_replace_a_good_file(client, session):
+    writer = PdfWriter(clone_from=BytesIO(_pdf_bytes()))
+    writer.encrypt("secret")
+    locked = BytesIO()
+    writer.write(locked)
+
+    _, sent = _send(client, _case(client), "sponsor_tax_return", locked.getvalue(), "locked.pdf")
+
+    assert sent.status_code == 400
+    assert "without a password" in sent.json()["detail"]
+
+
+def test_replacing_a_file_keeps_a_stored_copy_another_item_uses(client, session):
+    case_id = _case(client)
+    case = session.exec(select(CaseRecord)).one()
+    for code in ("joint_lease", "utility_bills"):
+        _add_form_upload(session, case, code, "scan.pdf", _pdf_bytes())
+
+    _upload(client, case_id, "joint_lease", _pdf_bytes(), "new-lease.pdf", replace_existing=True)
+    assert (settings.upload_dir / "scan.pdf").exists()
+
+    utility = session.exec(select(UploadedDocument).where(UploadedDocument.checklist_item_code == "utility_bills")).one()
+    client.delete(f"{API}/uploads/{utility.id}")
+    assert not (settings.upload_dir / "scan.pdf").exists()
+
+
+def test_a_file_open_elsewhere_does_not_undo_a_deletion(client, session, monkeypatch):
+    case_id = _case(client)
+    _upload(client, case_id, "joint_lease", _pdf_bytes(), "one.pdf")
+
+    def locked(self, missing_ok=False):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(uploads_service.Path, "unlink", locked)
+    _upload(client, case_id, "joint_lease", _pdf_bytes(), "two.pdf", replace_existing=True)
+    assert [item["original_filename"] for item in client.get(f"{API}/cases/{case_id}/uploads").json()] == ["two.pdf"]
+
+    response = client.delete(f"{API}/cases/{case_id}")
+    assert response.status_code == 200
+    assert any(path.endswith("two.pdf") for path in response.json()["kept_files"])
+    assert client.get(f"{API}/cases/{case_id}").status_code == 404
+
+
+def test_a_photo_cut_short_is_rejected(client, session):
+    photo = Image.effect_noise((400, 400), 80).convert("RGB")
+    output = BytesIO()
+    photo.save(output, "JPEG")
+    content = output.getvalue()
+
+    _, sent = _send(client, _case(client), "marriage_certificate", content[: len(content) // 2], "photo.jpg")
+
+    assert sent.status_code == 400
+
+
+def test_a_pdf_with_a_page_that_cannot_be_copied_is_not_readable():
+    from app.services.evidence_images import pdf_is_readable
+
+    content = _pdf_bytes()
+    assert pdf_is_readable(BytesIO(content))
+    assert not pdf_is_readable(BytesIO(content.replace(b"/Type /Page\n", b"/Type /Pagx\n", 1).replace(b"/Kids", b"/Kidz", 1)))
+
+
+def test_versions_keep_rising_after_a_replacement(client, session):
+    case_id = _case(client)
+    for name in ("one.pdf", "two.pdf"):
+        _upload(client, case_id, "joint_lease", _pdf_bytes(), name)
+    _upload(client, case_id, "joint_lease", _pdf_bytes(), "three.pdf", replace_existing=True)
+    _upload(client, case_id, "joint_lease", _pdf_bytes(), "four.pdf")
+
+    versions = {item["original_filename"]: item["version"] for item in client.get(f"{API}/cases/{case_id}/uploads").json()}
+    assert versions == {"three.pdf": 3, "four.pdf": 4}
+
+
+def test_a_usable_i485_upload_settles_answers_missing_in_lucy(session):
+    case = _create_case(session, "Uploaded I-485")
+    _seed_base_intake(session, case, sample_answers())
+    session.commit()
+    generate_checklist(session, case.id)
+    save_i485_page_answers(session, case.id, "page_01_identity", {"beneficiary_last_name": "Garcia"})
+    session.commit()
+    assert "i485_missing_required_answers" in {issue.code for issue in run_qa(session, case.id)[0]}
+
+    _add_form_upload(session, case, "form_i485", "signed.pdf", _pdf_bytes())
+    assert "i485_missing_required_answers" not in {issue.code for issue in run_qa(session, case.id)[0]}

@@ -45,13 +45,14 @@ from app.services.evidence_images import IMAGE_TYPES, PDF_TYPE, image_to_letter_
 from app.services.family_pdf import generate_g1145_pdf
 from app.services.form_ingestion import get_form_state
 from app.services.form_pdf import generate_form_pdf
-from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE, missing_required_count
+from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE, choose_form_sources
 from app.services.g1450 import generate_case_g1450_packet_from_payload, payable_checklist_items
 from app.services.g1650 import generate_case_g1650_packet_from_payload
 from app.services.i485_pdf import generate_i485_pdf
 from app.services.intake import derive_case_facts, get_merged_case_intake
 from app.services.prescreen import get_prescreen_state
 from app.services.upload_links import satisfied_checklist_codes_for_upload
+from app.services.uploads import upload_path
 
 PACKET_OUTPUT_DIR = settings.generated_dir
 DEFAULT_PACKET_FORMS = I485_PACKET_GENERATED_FORMS
@@ -424,29 +425,6 @@ def _write_manifest(
         json.dump(manifest, handle, indent=2)
         handle.write("\n")
     return manifest
-
-
-def _safe_upload_path(upload: UploadedDocument) -> Path | None:
-    if not upload.stored_filename:
-        return None
-    upload_dir = settings.upload_dir.resolve()
-    path = (upload_dir / upload.stored_filename).resolve()
-    try:
-        path.relative_to(upload_dir)
-    except ValueError:
-        return None
-    return path
-
-
-def _upload_is_readable(upload: UploadedDocument) -> bool:
-    path = _safe_upload_path(upload)
-    if path is None or not path.exists() or upload.mime_type != PDF_TYPE:
-        return False
-    try:
-        _staged_pdf_pages(path)
-    except Exception:  # noqa: BLE001 - pypdf raises many types on malformed user PDFs
-        return False
-    return True
 
 
 def _has_answered_form_state(session: Session, case_id: UUID, form_key: str) -> bool:
@@ -836,7 +814,7 @@ def _append_upload_document(
     concurrent_i130: bool = False,
 ) -> None:
     label = _upload_label(upload, checklist_by_code)
-    path = _safe_upload_path(upload)
+    path = upload_path(upload)
     exclusion_reason = _upload_exclusion_reason(
         upload, explicit_upload_selection, generated_form_upload_codes, concurrent_i130
     )
@@ -1093,7 +1071,7 @@ def _checklist_lookup(session: Session, case_id: UUID) -> dict[str, CaseChecklis
 
 FRESH_PAYMENT_SKIP_REASON = "A fresh payment form was generated for this packet, so this uploaded payment PDF was left out to avoid paying twice."
 DUPLICATE_FORM_SKIP_REASON = (
-    "Generated form is already included in this packet; uploaded form PDFs are skipped to avoid duplicate forms."
+    "This form is already in the packet, so this uploaded copy was left out to avoid duplicate forms."
 )
 CIVIL_SURGEON_RECORDS_SKIP_REASON = "Kept out of the packet because these records are for the civil surgeon."
 PETITION_MATERIALS_SKIP_REASON = (
@@ -1142,7 +1120,7 @@ class _PacketBuilder:
     processed_upload_ids: set[UUID] = field(default_factory=set)
     uploads_by_code: dict[str, list[UploadedDocument]] = field(default_factory=dict)
     generated_form_upload_codes: set[str] = field(default_factory=set)
-    uploaded_form_codes: set[str] = field(default_factory=set)
+    form_uploads: dict[str, UploadedDocument] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for upload in self.uploads:
@@ -1155,36 +1133,26 @@ class _PacketBuilder:
 
     def _use_uploads_for_unfinished_forms(self) -> None:
         """Keeps an uploaded form when Lucy lacks the answers to generate a complete one in its place."""
-        candidates = sorted(self.generated_form_upload_codes & set(FORM_KEY_BY_CHECKLIST_CODE))
-        uploads = [
-            upload
-            for upload in self.uploads
-            if upload.checklist_item_code in candidates and _upload_is_readable(upload)
-        ]
-        for code in candidates:
-            # A combined I-130 upload can also hold the I-130A, but only counts if that upload is itself kept.
-            holders = [
-                upload
-                for upload in uploads
-                if code in satisfied_checklist_codes_for_upload(upload)
-                and (upload.checklist_item_code == code or upload.checklist_item_code in self.uploaded_form_codes)
-            ]
-            if not any(code in satisfied_checklist_codes_for_upload(upload) for upload in uploads):
-                continue
-            form_key = FORM_KEY_BY_CHECKLIST_CODE[code]
-            label = f"Form {form_key.upper().replace('I', 'I-', 1)}"
-            missing = missing_required_count(self.session, self.case_id, form_key)
-            if missing and holders:
-                self.uploaded_form_codes.add(code)
+        sources = choose_form_sources(self.session, self.case_id, self.uploads)
+        for code in sorted(self.generated_form_upload_codes & set(FORM_KEY_BY_CHECKLIST_CODE)):
+            label = f"Form {FORM_KEY_BY_CHECKLIST_CODE[code].upper().replace('I', 'I-', 1)}"
+            missing = sources.missing[code]
+            if code in sources.uploads:
+                self.form_uploads[code] = sources.uploads[code]
+                if missing:
+                    self.warnings.append(
+                        f"{label}: this packet uses your uploaded copy because {missing} required "
+                        f"{'answer is' if missing == 1 else 'answers are'} missing in Lucy."
+                    )
+                else:
+                    self.warnings.append(f"{label}: this packet uses the copy inside your uploaded Form I-130.")
+            elif any(code in satisfied_checklist_codes_for_upload(upload) for upload in self.uploads):
                 self.warnings.append(
-                    f"{label}: this packet uses your uploaded copy because {missing} required "
-                    f"{'answer is' if missing == 1 else 'answers are'} missing in Lucy."
+                    f"{label}: your uploaded copy cannot be used, so this packet has an unfinished draft. "
+                    f"Answer the {missing} missing required {'question' if missing == 1 else 'questions'} in Lucy."
+                    if missing
+                    else f"{label}: this packet uses the form Lucy generated from your answers and leaves out your uploaded copy."
                 )
-            elif not missing and self.uploads_by_code.get(code):
-                self.warnings.append(
-                    f"{label}: this packet uses the form Lucy generated from your answers and leaves out your uploaded copy."
-                )
-        self.generated_form_upload_codes -= self.uploaded_form_codes
 
     def append_upload(self, upload: UploadedDocument, section: str) -> None:
         _append_upload_document(
@@ -1194,7 +1162,10 @@ class _PacketBuilder:
             output_dir=self.output_dir,
             checklist_by_code=self.checklist_by_code,
             explicit_upload_selection=self.explicit_upload_selection,
-            generated_form_upload_codes=self.generated_form_upload_codes,
+            # Only the chosen copy of a form is printed.
+            generated_form_upload_codes=(
+                set() if upload in self.form_uploads.values() else self.generated_form_upload_codes
+            ),
             included_documents=self.included_documents,
             skipped_documents=self.skipped_documents,
             concurrent_i130=self.concurrent_i130,
@@ -1207,7 +1178,7 @@ class _PacketBuilder:
                 self.append_upload(upload, section)
 
     def append_generated_form(self, form_key: str, section: str) -> None:
-        if not self.include_generated_forms or f"form_{form_key}" in self.uploaded_form_codes:
+        if not self.include_generated_forms or f"form_{form_key}" in self.form_uploads:
             return
         _append_generated_form_document(
             writer=self.writer,
@@ -1382,7 +1353,7 @@ def _append_remaining_uploads(builder: _PacketBuilder, *, fresh_payment_requeste
                     section="Payment",
                     checklist_item_code=upload.checklist_item_code,
                     upload_id=upload.id,
-                    path=_safe_upload_path(upload),
+                    path=upload_path(upload),
                 )
             )
             builder.processed_upload_ids.add(upload.id)
@@ -1409,7 +1380,7 @@ def _report_incomplete_uploads(builder: _PacketBuilder) -> None:
                 section=_packet_section_for_upload_code(code, builder.form_sequence),
                 checklist_item_code=upload.checklist_item_code,
                 upload_id=upload.id,
-                path=_safe_upload_path(upload),
+                path=upload_path(upload),
             )
         )
 

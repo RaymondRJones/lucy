@@ -20,6 +20,7 @@ from app.models.entities import (
     QAIssue,
     UploadedDocument,
 )
+from app.services.uploads import remove_files, upload_path
 
 CASE_TABLES = (
     PersonRecord,
@@ -42,33 +43,39 @@ def _packet_has_payment(manifest_path: Path) -> bool:
     return any(document.get("section") == "Payment" for document in manifest.get("included_documents", []))
 
 
-def delete_payment_files(case_id: UUID) -> int:
-    """Deletes a case's generated payment forms and any packet that contains one. Returns the number of files deleted."""
+def delete_payment_files(case_id: UUID) -> tuple[int, list[str]]:
+    """Deletes a case's generated payment forms and any packet that contains one.
+
+    Returns:
+        How many files were deleted, and the paths of any that could not be.
+    """
     generated = settings.generated_dir
     paths = [path for form in ("g-1450", "g-1650") for path in generated.glob(f"{case_id}-*-{form}.pdf")]
     packet = generated / f"{case_id}-full-packet.pdf"
     manifest = generated / f"{case_id}-full-packet-manifest.json"
     if packet.exists() and _packet_has_payment(manifest):
-        paths.extend([packet, manifest])
-    deleted = 0
-    for path in paths:
-        if path.exists():
-            path.unlink()
-            deleted += 1
-    return deleted
+        # The manifest says the packet holds payment details, so it goes only after the packet does.
+        kept = remove_files([*paths, packet])
+        deleted = len(paths) + 1 - len(kept)
+        if str(packet) not in kept:
+            kept_manifest = remove_files([manifest])
+            deleted += 1 - len(kept_manifest)
+            kept.extend(kept_manifest)
+        return deleted, kept
+    kept = remove_files(paths)
+    return len(paths) - len(kept), kept
 
 
-def delete_case(session: Session, case: CaseRecord) -> None:
-    """Deletes a case's records, uploaded files, and generated files."""
+def delete_case(session: Session, case: CaseRecord) -> list[str]:
+    """Deletes a case's records, uploaded files, and generated files. Returns the files that could not be deleted."""
     uploads = session.exec(select(UploadedDocument).where(UploadedDocument.case_id == case.id)).all()
-    paths = [settings.upload_dir / upload.stored_filename for upload in uploads if upload.stored_filename]
+    paths = [path for upload in uploads if (path := upload_path(upload))]
     paths.extend(settings.generated_dir / "normalized_uploads" / f"{upload.id}-normalized.pdf" for upload in uploads)
     paths.extend(path for path in settings.generated_dir.glob(f"{case.id}-*") if path.is_file())
-    for path in paths:
-        path.unlink(missing_ok=True)
     for table in CASE_TABLES:
         for row in session.exec(select(table).where(table.case_id == case.id)):
             session.delete(row)
     session.flush()
     session.delete(case)
     session.commit()
+    return remove_files(paths)

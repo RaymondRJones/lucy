@@ -16,6 +16,26 @@ from app.services.audit import log_action
 LANGUAGES_NOT_NEEDING_TRANSLATION = {"english", "en", "unknown"}
 
 
+def upload_path(upload: UploadedDocument) -> Path | None:
+    """Returns where an upload is stored, or None when it has no file inside the upload directory."""
+    if not upload.stored_filename:
+        return None
+    upload_dir = settings.upload_dir.resolve()
+    path = (upload_dir / upload.stored_filename).resolve()
+    return path if path.is_relative_to(upload_dir) else None
+
+
+def remove_files(paths: list[Path]) -> list[str]:
+    """Deletes files and returns the ones that could not be, such as a PDF open in another program."""
+    kept: list[str] = []
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            kept.append(str(path))
+    return kept
+
+
 def _safe_filename(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "-", name)
 
@@ -43,7 +63,7 @@ def create_upload_request(session: Session, case_id: UUID, payload: UploadReques
         requires_translation=_requires_translation(payload.document_language),
         has_translation=payload.has_translation,
         extracted_fields=payload.extracted_fields,
-        version=len(existing_versions) + 1,
+        version=max((upload.version for upload in existing_versions), default=0) + 1,
     )
     session.add(upload)
     log_action(session, case_id, "upload.requested", payload.model_dump())
@@ -86,16 +106,22 @@ def confirm_upload(session: Session, upload: UploadedDocument, payload: UploadCo
     if payload.extraction_confidence is not None:
         upload.extraction_confidence = payload.extraction_confidence
 
-    if payload.replace_existing and upload.checklist_item_code:
-        for previous in list_case_uploads(session, upload.case_id):
-            if previous.id != upload.id and previous.checklist_item_code == upload.checklist_item_code:
-                _remove_upload(session, previous)
+    replaced = [
+        previous
+        for previous in list_case_uploads(session, upload.case_id)
+        if payload.replace_existing
+        and upload.checklist_item_code
+        and previous.checklist_item_code == upload.checklist_item_code
+        and previous.id != upload.id
+    ]
+    unused_files = _delete_records(session, replaced)
 
     upload.upload_status = UploadStatus.confirmed.value
     upload.updated_at = utcnow()
     session.add(upload)
     log_action(session, upload.case_id, "upload.confirmed", {"upload_id": str(upload.id)})
     session.commit()
+    remove_files(unused_files)
     session.refresh(upload)
     return upload
 
@@ -111,14 +137,24 @@ def list_case_uploads(session: Session, case_id: UUID) -> list[UploadedDocument]
     )
 
 
-def _remove_upload(session: Session, upload: UploadedDocument) -> None:
-    if upload.stored_filename:
-        Path(settings.upload_dir / upload.stored_filename).unlink(missing_ok=True)
-    log_action(session, upload.case_id, "upload.deleted", {"upload_id": str(upload.id)})
-    session.delete(upload)
+def _delete_records(session: Session, uploads: list[UploadedDocument]) -> list[Path]:
+    """Deletes upload records and returns the files to remove once that is committed."""
+    removed_ids = {upload.id for upload in uploads}
+    paths: list[Path] = []
+    for upload in uploads:
+        path = upload_path(upload)
+        # Imported files with the same name share one stored copy.
+        sharing = session.exec(select(UploadedDocument).where(UploadedDocument.stored_filename == upload.stored_filename))
+        if path and all(other.id in removed_ids for other in sharing):
+            paths.append(path)
+        log_action(session, upload.case_id, "upload.deleted", {"upload_id": str(upload.id)})
+    for upload in uploads:
+        session.delete(upload)
+    return paths
 
 
 def delete_upload(session: Session, upload: UploadedDocument) -> None:
     """Deletes the upload's record and its stored file, if any."""
-    _remove_upload(session, upload)
+    unused_files = _delete_records(session, [upload])
     session.commit()
+    remove_files(unused_files)

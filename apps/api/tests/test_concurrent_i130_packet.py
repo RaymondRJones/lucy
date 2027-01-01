@@ -9,7 +9,7 @@ from test_packet_assembly import add_checklist_item, add_confirmed_upload, creat
 from app.cli.seed_happy_path import seed_supplemental_form
 from app.cli.seed_packet_scenarios import SCENARIOS, _create_case, _scenario_answers
 from app.core.config import settings
-from app.services import packet_assembly
+from app.services import form_readiness
 from app.services.checklist import generate_checklist
 from app.services.form_ingestion import build_form_fill_preview
 from app.services.form_pdf import build_form_pdf_field_payload
@@ -86,7 +86,7 @@ def test_generated_i130_forms_replace_uploads_and_join_the_cover_letter(tmp_path
     monkeypatch.setattr(settings, "upload_dir", tmp_path)
     session = make_session()
     case = _seed(session, tmp_path, "not_filed", EVIDENCE)
-    monkeypatch.setattr(packet_assembly, "missing_required_count", lambda *_args: 0)
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda *_args: 0)
 
     result = _assemble(session, case, tmp_path)
 

@@ -13,7 +13,7 @@ from app.content.packet_mailing import mailing_recommendation_for_location
 from app.content.packet_ordering import PACKET_OUTLINE_SOURCE_PATH
 from app.core.config import settings
 from app.models.entities import CaseChecklistItem, CaseRecord, UploadedDocument
-from app.services import packet_assembly
+from app.services import form_readiness, packet_assembly
 from app.services.intake import derive_case_facts, get_merged_case_intake, upsert_intake_step
 from app.services.packet_assembly import _packet_form_sequence, assemble_packet_pdf
 
@@ -535,7 +535,7 @@ def test_packet_assembly_skips_uploaded_generated_forms_when_generated_forms_are
         },
     )
 
-    monkeypatch.setattr(packet_assembly, "missing_required_count", lambda *_args: 0)
+    monkeypatch.setattr(form_readiness, "missing_required_count", lambda *_args: 0)
     generated_upload_codes = ["form_g1145", "form_i485", "form_i864", "form_i765", "form_i131"]
     now = datetime.now(UTC)
     for index, code in enumerate(generated_upload_codes):

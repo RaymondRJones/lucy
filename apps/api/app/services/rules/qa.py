@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from app.content.uscis_requirements import USCIS_REQUIREMENT_BY_CHECKLIST_CODE
 from app.models.entities import CaseChecklistItem, ChecklistProgressStatus, QAIssue, UploadedDocument
-from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE
+from app.services.form_readiness import FORM_KEY_BY_CHECKLIST_CODE, FormSources
 from app.services.rules.core import RuleEngine, RuleResult
 
 REFERENCE_REVIEW_CODES = {"review_current_fees", "review_form_editions"}
@@ -30,9 +30,7 @@ class QARuleDependencies:
     intake_address_history_issues: Callable[[UUID, dict[str, Any], list[UploadedDocument]], list[QAIssue]]
     i485_ingestion_issues: Callable[[Session, UUID], list[QAIssue]]
     prescreen_critical_issues: Callable[[Session, UUID], list[QAIssue]]
-    supplemental_form_issues: Callable[
-        [Session, UUID, list[CaseChecklistItem], dict[str, list[UploadedDocument]]], list[QAIssue]
-    ]
+    supplemental_form_issues: Callable[[Session, UUID, list[CaseChecklistItem], FormSources], list[QAIssue]]
 
 
 @dataclass
@@ -198,10 +196,11 @@ class I485IngestionFlagRule:
     rule_id = "qa:i485_ingestion_flags"
 
     def evaluate(self, context: QARuleContext) -> RuleResult[list[QAIssue]]:
-        return RuleResult(
-            self.rule_id,
-            context.dependencies.i485_ingestion_issues(context.session, context.case_id),
-        )
+        issues = context.dependencies.i485_ingestion_issues(context.session, context.case_id)
+        if context.facts["form_sources"].is_complete("form_i485"):
+            # The packet prints the uploaded copy, so answers missing in Lucy do not matter.
+            issues = [issue for issue in issues if issue.code != "i485_missing_required_answers"]
+        return RuleResult(self.rule_id, issues)
 
 
 class SupplementalFormRule:
@@ -211,7 +210,7 @@ class SupplementalFormRule:
         return RuleResult(
             self.rule_id,
             context.dependencies.supplemental_form_issues(
-                context.session, context.case_id, context.items, context.upload_map
+                context.session, context.case_id, context.items, context.facts["form_sources"]
             ),
         )
 

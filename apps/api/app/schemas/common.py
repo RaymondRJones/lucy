@@ -397,7 +397,12 @@ class G1450GeneratedPdfRead(BaseModel):
     download_url: str
 
 
-class PaymentFilesDeletedRead(BaseModel):
+class CaseDeletedRead(BaseModel):
+    # Files that could not be deleted, such as a PDF open in another program.
+    kept_files: list[str]
+
+
+class PaymentFilesDeletedRead(CaseDeletedRead):
     deleted_count: int
 
 

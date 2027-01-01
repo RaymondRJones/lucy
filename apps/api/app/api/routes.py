@@ -41,6 +41,7 @@ from app.models.entities import (
 )
 from app.schemas.common import (
     CaseCreateRequest,
+    CaseDeletedRead,
     CaseRead,
     CaseUpdateRequest,
     ChecklistItemRead,
@@ -249,18 +250,18 @@ def update_case(case_id: UUID, payload: CaseUpdateRequest, session: Session = De
     return _serialize_case(session, case)
 
 
-@router.delete("/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/cases/{case_id}", response_model=CaseDeletedRead)
 def remove_case(case_id: UUID, session: Session = Depends(get_session)):
-    delete_case(session, _get_case_or_404(session, case_id))
+    return CaseDeletedRead(kept_files=delete_case(session, _get_case_or_404(session, case_id)))
 
 
 @router.delete("/cases/{case_id}/payment-files", response_model=PaymentFilesDeletedRead)
 def remove_payment_files(case_id: UUID, session: Session = Depends(get_session)):
     _get_case_or_404(session, case_id)
-    deleted_count = delete_payment_files(case_id)
+    deleted_count, kept_files = delete_payment_files(case_id)
     log_action(session, case_id, "payment_files.deleted", {"deleted_count": deleted_count})
     session.commit()
-    return PaymentFilesDeletedRead(deleted_count=deleted_count)
+    return PaymentFilesDeletedRead(deleted_count=deleted_count, kept_files=kept_files)
 
 
 @router.post("/cases/{case_id}/invite", response_model=InvitationRead, status_code=status.HTTP_201_CREATED)
@@ -454,7 +455,7 @@ async def upload_binary(
     if content_type is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This file is not a readable PDF, JPG, or PNG. Export it again in one of those formats.",
+            detail="This file is not a readable PDF, JPG, or PNG. If it is a locked or damaged PDF, save a new copy without a password.",
         )
 
     upload = save_upload_binary(session, upload, content, content_type, file.filename)
