@@ -4,6 +4,8 @@ import { execFileSync, spawn } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
 
+import { PYTHON, requirePython } from "./python.mjs";
+
 const DEFAULT_WEB_PORT = 3000;
 const DEFAULT_API_PORT = 8000;
 const DEFAULT_HOST = "0.0.0.0";
@@ -131,6 +133,8 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   process.exit(0);
 }
 
+requirePython();
+
 const lanHost = argValue("--host", process.env.LAN_HOST ?? detectLanAddress());
 if (!lanHost) {
   console.error("Could not detect a LAN IPv4 address. Re-run with --host <your-lan-ip>.");
@@ -185,7 +189,9 @@ const webEnv = {
 };
 
 const children = [
-  startProcess("api", "./.venv313/bin/uvicorn", [
+  startProcess("api", PYTHON, [
+    "-m",
+    "uvicorn",
     "app.main:app",
     "--reload",
     "--app-dir",
@@ -195,7 +201,9 @@ const children = [
     "--port",
     String(apiPort),
   ], apiEnv),
-  startProcess("web", "npm", [
+  // Windows cannot start npm by name, so run the npm that started this script.
+  startProcess("web", process.env.npm_execpath ? process.execPath : "npm", [
+    ...(process.env.npm_execpath ? [process.env.npm_execpath] : []),
     "run",
     "dev",
     "--workspace",
